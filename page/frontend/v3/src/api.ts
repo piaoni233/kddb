@@ -3,9 +3,6 @@ import type { DigResult, Live, LiveStep, Me, Peek, PublicCard, Shape, State, Sum
 
 declare const __API_BASE__: string
 
-/** 游戏站的接口：线上同源 /v3/api/，开发包里是本机的 wrangler dev。 */
-const BASE = new URL(__API_BASE__, window.location.href)
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message)
@@ -22,15 +19,21 @@ const REHELLO_MS = 5 * 60_000
  * 之后的请求都带票据；票据过期（401）时再走一遍，不会再问他。
  */
 export class GameApi {
+  readonly base: URL
   ticket: string | null = null
   /** 这张票据什么时候拿到的（本机时间） */
   ticketAt = 0
   uid: number | null = null
+  guest = false
+  guestName = ''
+  guestId = ''
 
-  constructor(readonly hongbao: string) {}
+  constructor(readonly hongbao: string) {
+    this.base = new URL((window as unknown as { __API_BASE__?: string }).__API_BASE__ ?? __API_BASE__, window.location.href)
+  }
 
   url(path: string) {
-    const url = new URL(path, BASE)
+    const url = new URL(path, this.base)
     url.searchParams.set('hb', this.hongbao)
     return url
   }
@@ -39,10 +42,29 @@ export class GameApi {
   private helloing: Promise<State> | null = null
 
   hello(): Promise<State> {
-    this.helloing ??= this.helloOnce().finally(() => {
+    this.helloing ??= (this.guest ? this.helloGuestOnce() : this.helloOnce()).finally(() => {
       this.helloing = null
     })
     return this.helloing
+  }
+
+  helloGuest(name: string, guestId: string): Promise<State> {
+    this.guest = true
+    this.guestName = name
+    this.guestId = guestId
+    return this.hello()
+  }
+
+  private async helloGuestOnce(): Promise<State> {
+    const answer = await this.raw<State & { ticket: string; uid: number }>('POST', 'hello', {
+      guest: true,
+      guestId: this.guestId,
+      name: this.guestName,
+    })
+    this.ticket = answer.ticket
+    this.ticketAt = Date.now()
+    this.uid = answer.uid
+    return answer
   }
 
   private async helloOnce(): Promise<State> {

@@ -70,6 +70,20 @@
         // 本地压在场的房间用的机器人钥匙（scripts/presence-bots.mjs）；Stage 的是 secret，生产没有
         "BOT_KEY": "local-bots"
       }
+    },
+    // 游客模式：wrangler deploy --env guest。大厅 lobby，GitHub Pages 前端 + workers.dev 后端。
+    "guest": {
+      "name": "kddb-guest",
+      "workers_dev": true,
+      "routes": [],
+      "durable_objects": {
+        "bindings": [{ "name": "MINE", "class_name": "MineObject" }, { "name": "PRESENCE", "class_name": "PresenceObject" }]
+      },
+      "vars": {
+        "GUEST_MODE": "true",
+        "PAGE_ORIGIN": "https://ymyh233.me",
+        "HB_ORIGIN": ""
+      }
     }
   }
 }

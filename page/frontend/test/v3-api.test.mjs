@@ -8,6 +8,7 @@ import { createServer } from 'vite'
 let server
 let api
 const fetched = []
+const fetchLog = []
 const sockets = []
 let identified = true
 
@@ -17,7 +18,9 @@ before(async () => {
   globalThis.hb = { identity: async () => (identified ? { identified: true, token: 'tok' } : { identified: false, reason: 'away' }) }
   globalThis.fetch = async (url, init = {}) => {
     const path = new URL(url).pathname.replace('/v3/api/', '')
-    fetched.push(`${init.method ?? 'GET'} ${path}`)
+    const method = init.method ?? 'GET'
+    fetched.push(`${method} ${path}`)
+    fetchLog.push({ method, path, body: init.body, headers: init.headers })
     const data = path === 'nonce' ? { nonce: 'n' } : { ticket: `T${fetched.length}`, uid: 7 }
     return { ok: true, status: 200, json: async () => data }
   }
@@ -78,5 +81,27 @@ test('实时连接：票据还新就直接连；用了快 2 小时先重新认�
     stop()
   } finally {
     mock.timers.reset()
+  }
+})
+
+test('游客 hello：POST hello 带 guest/name/guestId，返回票据和 uid 存到实例', async () => {
+  fetchLog.length = 0
+  const game = new api.GameApi('lobby')
+  await game.helloGuest('阿土', 'guest-1')
+  const call = fetchLog.find(entry => entry.method === 'POST' && entry.path === 'hello')
+  assert.ok(call, 'should POST hello')
+  assert.deepEqual(JSON.parse(call.body), { guest: true, guestId: 'guest-1', name: '阿土' })
+  assert.equal(call.headers?.authorization, undefined)
+  assert.ok(game.ticket)
+  assert.equal(game.uid, 7)
+})
+
+test('window.__API_BASE__ 可以覆盖默认的接口地址', () => {
+  globalThis.window.__API_BASE__ = 'https://api.example.test/v3/api/'
+  try {
+    const game = new api.GameApi('lobby')
+    assert.ok(game.url('state').href.startsWith('https://api.example.test/v3/api/'))
+  } finally {
+    delete globalThis.window.__API_BASE__
   }
 })

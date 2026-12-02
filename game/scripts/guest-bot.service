@@ -1,0 +1,23 @@
+# 安装步骤：
+# 1. 把本文件拷到 /etc/systemd/system/guest-bot.service
+# 2. 新建 /etc/kddb-bot.env，写入：
+#      KDDB_API_BASE=https://<worker>.workers.dev/v3/api/
+#      KDDB_BOT_KEY=<部署时现生成的随机串>
+# 3. 执行：sudo systemctl daemon-reload && sudo systemctl enable --now guest-bot
+# 4. 开关机器人：sudo systemctl start guest-bot / sudo systemctl stop guest-bot
+
+[Unit]
+Description=矿洞夺宝游客模式机器人驱动
+After=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/kddb
+EnvironmentFile=/etc/kddb-bot.env
+ExecStart=/usr/bin/node /home/ubuntu/kddb/game/scripts/guest-bot.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

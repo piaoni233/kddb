@@ -12,11 +12,17 @@ import type { DigResult, Kind, Live, LiveStep, Me, PublicGame, Shape, State } fr
 import { setMoneyStep } from './types'
 import { money } from './types'
 
+// 游客模式（GitHub Pages）没有红包站 SDK：几处组件用 hb.now() 当时钟，没有就补一个
+if (typeof (globalThis as unknown as Record<string, unknown>).hb === 'undefined')
+  (globalThis as unknown as Record<string, unknown>).hb = { now: () => Date.now() }
+
 export const store = createStore()
 
 /** out：不在领取范围（挖到的领不了，不让进） */
-export type Phase = 'starting' | 'login' | 'error' | 'ready' | 'out'
+export type Phase = 'starting' | 'login' | 'guest-name' | 'error' | 'ready' | 'out'
 export const phaseAtom = atom<Phase>('starting')
+export const guestAtom = atom(false)
+export const guestNameAtom = atom<string | null>(null)
 export const problemAtom = atom('')
 export const gameAtom = atom<PublicGame | null>(null)
 /** 只看规则里的几样（工具条用）：gameAtom 每次推送都换，订阅它的组件每挖一格都要重画 */
@@ -145,10 +151,88 @@ function acceptMe(me: Awaited<ReturnType<typeof hb.me>>) {
   if (me.signedIn && me.claim) store.set(settledAtom, { amount: me.claim.amount, unit: me.claim.unit })
 }
 
+const GUEST_NAME_KEY = 'kddb:guest:name'
+const GUEST_ID_KEY = 'kddb:guest:id'
+
+async function readyHb() {
+  if (typeof (globalThis as unknown as Record<string, unknown>).hb === 'undefined' || typeof hb.ready !== 'function') return null
+  try {
+    return await Promise.race([
+      hb.ready(),
+      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('hb timeout')), 3000)),
+    ])
+  } catch {
+    return null
+  }
+}
+
+export async function startGuest(name?: string) {
+  let savedName: string | null = null
+  let guestId: string | null = null
+  try {
+    savedName = localStorage.getItem(GUEST_NAME_KEY)
+    guestId = localStorage.getItem(GUEST_ID_KEY)
+  } catch {
+    // 读不到也照样用随机 id
+  }
+  if (!guestId) {
+    guestId = `guest-${crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)}`
+    try {
+      localStorage.setItem(GUEST_ID_KEY, guestId)
+    } catch {
+      // 存不下也继续
+    }
+  }
+  const chosen = (name ?? savedName ?? '').trim()
+  if (!chosen) {
+    store.set(phaseAtom, 'guest-name')
+    return
+  }
+  store.set(problemAtom, '')
+  store.set(phaseAtom, 'starting')
+  try {
+    localStorage.setItem(GUEST_NAME_KEY, chosen)
+  } catch {
+    // 存不下也继续
+  }
+  store.set(guestAtom, true)
+  store.set(guestNameAtom, chosen)
+  setMoneyStep('1')
+  try {
+    api = new GameApi('lobby')
+    const state = await api.helloGuest(chosen, guestId)
+    store.set(uidAtom, api.uid)
+    ahead.clear()
+    store.set(gameAtom, null)
+    acceptState(state)
+    store.set(phaseAtom, 'ready')
+    stopLive?.()
+    stopLive = api.live(onLive, () => void catchUp())
+    window.setInterval(checkWrapUp, 5000)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 400) {
+      try {
+        localStorage.removeItem(GUEST_NAME_KEY)
+      } catch {
+        // 忽略
+      }
+      store.set(problemAtom, error.message)
+      store.set(phaseAtom, 'guest-name')
+      return
+    }
+    setProblem(error)
+  }
+}
+
 export async function start() {
   store.set(phaseAtom, 'starting')
   try {
-    const { hongbao, viewer } = await hb.ready()
+    const ready = await readyHb()
+    if (!ready) {
+      await startGuest()
+      return
+    }
+    const { hongbao, viewer } = ready
     if (viewer.signedIn) store.set(viewerAtom, { name: viewer.name, avatar: viewer.avatar ?? null })
     // 三方积分红包：数都是多少个最小单位，按它的最小单位写（游戏站的 rules.step 到了以后以它为准）
     setMoneyStep(hongbao.step)
@@ -192,6 +276,7 @@ export async function start() {
 }
 
 export async function signIn() {
+  if (store.get(guestAtom)) return
   const result = await hb.login().catch(() => null)
   if (result?.signedIn) await start()
 }
@@ -348,6 +433,11 @@ function drainedMe() {
 function gameOver() {
   const me = store.get(meAtom)
   if (!me || me.status !== 'playing') return
+  if (store.get(guestAtom)) {
+    store.set(blockedAtom, '奖池已经分完，游戏结束了')
+    if (me.digs > 0) showEnd()
+    return
+  }
   if (totalOf(me) > 0) {
     store.set(blockedAtom, '奖池已经分完，游戏结束了，请领取')
     void claim(true)
@@ -427,7 +517,7 @@ export async function dig(cardId: number, index: number, sure = false) {
       play('eye', { delay: 250 })
       play('portal', { delay: landMs('eye') })
     }
-    if (answer.claimNow) window.setTimeout(() => void claim(true), 1200)
+    if (answer.claimNow && !store.get(guestAtom)) window.setTimeout(() => void claim(true), 1200)
     // 机会用完、手里没有分：这一局对他结束了
     else if (outOfPicks(answer.me) && totalOf(answer.me) <= 0) window.setTimeout(showEnd, 1200)
   } catch (error) {
@@ -511,7 +601,7 @@ export async function applyItem(item: string, body: { cardId?: number; index?: n
     else if (answer.text && !answer.updates?.length && item !== 'spyglass' && item !== 'map' && item !== 'ender') toast(answer.text, 'good')
     // 最后再改奖池还剩多少（附魔镐每格的推送里是那一格当时的数）
     setLeft(answer.left)
-    if (answer.claimNow) window.setTimeout(() => void claim(true), 1200)
+    if (answer.claimNow && !store.get(guestAtom)) window.setTimeout(() => void claim(true), 1200)
     else if (digs && outOfPicks(answer.me) && totalOf(answer.me) <= 0) window.setTimeout(showEnd, 1200)
     return true
   } catch (error) {
@@ -551,6 +641,10 @@ export async function creeperBoom() {
  * 他自己点提交。auto 是机会用完、预算分完、快截止时自动领的。
  */
 export async function claim(auto = false) {
+  if (store.get(guestAtom)) {
+    toast('游客模式不结算，分数只记在排行榜上')
+    return
+  }
   if (!api || store.get(claimingAtom) === 'working' || store.get(settledAtom)) return
   const me = store.get(meAtom)
   // 手里没有分不领：交上去只会在红包里记一笔“领取 0.00”
@@ -599,7 +693,7 @@ function checkWrapUp() {
   const game = store.get(gameAtom)
   const me = store.get(meAtom)
   if (!game || !me || me.status !== 'playing' || game.wrapUpAt === null) return
-  if (hb.now() >= game.wrapUpAt) {
+  if ((store.get(guestAtom) ? Date.now() : hb.now()) >= game.wrapUpAt) {
     if (!store.get(blockedAtom)) store.set(blockedAtom, totalOf(me) > 0 ? '快截止了，已经停止挖掘，请领取' : '快截止了，已经停止挖掘')
     if (totalOf(me) > 0) void claim(true)
   }

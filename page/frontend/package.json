@@ -9,6 +9,7 @@
     "test": "node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "build:v3": "tsc --noEmit -p tsconfig.v3.json && node build-v3.mjs",
+    "build:pages": "tsc --noEmit -p tsconfig.v3.json && node build-pages.mjs",
     "typecheck:v3": "tsc --noEmit -p tsconfig.v3.json"
   },
   "dependencies": {

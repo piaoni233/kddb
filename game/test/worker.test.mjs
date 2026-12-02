@@ -9,6 +9,7 @@ import { LivePushes, PUSH_EVERY_MS } from "../worker/push.mjs";
 import { EMOTE_GAP_MS, FLUSH_MS, FOLLOW_MAX, PresenceRoom, SLOT_PX, STALE_MS, SWEEP_MS, SWEEP_QUIET_MS } from "../worker/presence.mjs";
 import { readFileSync } from "node:fs";
 import { BOT_BASE, botKeyValid } from "../worker/bots.mjs";
+import { GUEST_BASE, GUEST_INFO, guestNameOk, guestUidOf } from "../worker/guest.mjs";
 import { newCard } from "../shared/rules.mjs";
 
 const SITE = "http://127.0.0.1:8730";
@@ -977,5 +978,80 @@ describe("在场：指针、谁在看、表情（docs/V3_ITEMS.md §20）", () =
     room.join(b, { uid: 2, name: "b" }, NOW);
     flush();
     assert.deepEqual(take(b), [{ hi: "s1", w: [["old", 1, "a", 1]], P: [] }]);
+  });
+});
+
+describe("游客模式", () => {
+  it("guestUidOf：确定性，落在 800_000_000 段内，不同 guestId 不同", () => {
+    const a1 = guestUidOf("guest-alpha");
+    const a2 = guestUidOf("guest-alpha");
+    const b = guestUidOf("guest-beta");
+    assert.equal(a1, a2);
+    assert.notEqual(a1, b);
+    assert.ok(a1 >= GUEST_BASE && a1 < BOT_BASE, `uid out of range: ${a1}`);
+    assert.ok(b >= GUEST_BASE && b < BOT_BASE, `uid out of range: ${b}`);
+  });
+
+  it("guestNameOk：去空白和控制字符，空串和超过 20 字返回 null，正常名字原样返回", () => {
+    assert.equal(guestNameOk("  阿土 \n"), "阿土");
+    assert.equal(guestNameOk("挖矿小能手"), "挖矿小能手");
+    assert.equal(guestNameOk("a\u0000b\u001fc"), "abc");
+    assert.equal(guestNameOk(""), null);
+    assert.equal(guestNameOk("   "), null);
+    assert.equal(guestNameOk("123456789012345678901"), null);
+    assert.equal(guestNameOk("12345678901234567890"), "12345678901234567890");
+    assert.equal(guestNameOk(123), null);
+  });
+
+  it("GUEST_INFO 开局：奖池 10000、整数分步进、20 次机会、间隔 1 秒、无截止时间", async () => {
+    const room = new MineRoom(memory(), tools);
+    const { game } = await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    assert.equal(game.pool, 10000);
+    assert.equal(game.rules.step, "1");
+    assert.equal(game.rules.initialChances, 20);
+    assert.equal(game.rules.digInterval, 1);
+    assert.equal(game.deadlineAt, null);
+  });
+
+  it("游客能挖一格", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const { answer } = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: 1, index: 0 }, NOW + 2000);
+    assert.equal(answer.ok, true);
+  });
+
+  it("排行榜含机器人：每次重算所有有分的人，含机器人且全部 points > 0", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    let n = 0;
+    const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
+    let t = NOW + 2000;
+    await room.botDigs(GUEST_INFO, 50, t, random);
+    // 游客再挖几张未开的格子（每次推进 2000ms）
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    let dugByGuest = 0;
+    for (const card of Object.values(game.cards)) {
+      if (card.finished) continue;
+      for (let idx = 0; idx < card.opened.length && dugByGuest < 5; idx++) {
+        if (card.opened[idx] === null && card.fixed?.[idx] === undefined) {
+          t += 2000;
+          const res = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: card.id, index: idx }, t);
+          if (res.answer.ok) dugByGuest++;
+        }
+      }
+      if (dugByGuest >= 5) break;
+    }
+    const summary = await room.summary(GUEST_INFO, 800000001, "阿土");
+    assert.ok(summary.top.length > 0, "top should not be empty");
+    assert.ok(summary.top.every((entry) => entry.points > 0), "all top entries must have points > 0");
+    assert.ok(summary.top.some((entry) => entry.name.startsWith("机器人") && entry.points > 0), "top should include a bot with points > 0");
+  });
+
+  it("游客领取被拒：提示不结算", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const { answer } = await room.claim(GUEST_INFO, 800000001, "阿土", NOW);
+    assert.equal(answer.ok, false);
+    assert.match(String(answer.message), /不结算/);
   });
 });

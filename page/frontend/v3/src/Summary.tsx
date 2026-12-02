@@ -8,7 +8,7 @@ import type { Point } from './chart'
 import { barsOf, CHART, chartOf, colorOf, legendOf, picksOf, pointAt, pointWords, statsOf } from './chart'
 import { factsOf, quipOf } from './quips'
 import { Avatar, OwnerTag } from './Owner'
-import { hongbaoAtom, loadSummary, settledAtom, uidAtom, viewerAtom } from './state'
+import { guestAtom, hongbaoAtom, loadSummary, settledAtom, uidAtom, viewerAtom } from './state'
 import type { Summary } from './types'
 import { KIND_NAMES, money } from './types'
 
@@ -18,6 +18,7 @@ import { KIND_NAMES, money } from './types'
 
 export function SummaryCard({ reason, onClose }: { reason: 'button' | 'end'; onClose: () => void }) {
   const hongbao = useAtomValue(hongbaoAtom)
+  const guest = useAtomValue(guestAtom)
   const settled = useAtomValue(settledAtom)
   const uid = useAtomValue(uidAtom)
   const viewer = useAtomValue(viewerAtom)
@@ -25,7 +26,7 @@ export function SummaryCard({ reason, onClose }: { reason: 'button' | 'end'; onC
   const [problem, setProblem] = useState('')
   // 拖到（电脑上指着）的那一步：说那一步挖到了什么；电脑上移开就收，手机上点别处就收
   const [scrub, setScrub] = useState<Point | null>(null)
-  const unit = settled?.unit ?? hongbao?.unit ?? 'LDC'
+  const unit = guest ? '分' : settled?.unit ?? hongbao?.unit ?? 'LDC'
 
   const load = () => {
     setProblem('')
@@ -156,16 +157,20 @@ export function SummaryCard({ reason, onClose }: { reason: 'button' | 'end'; onC
               <div title={six && six.lost > 0 ? lostWords(six) : undefined}><dt>被扣掉</dt><dd>{(six ? six.lost : me.lost) > 0 ? `-${money(six ? six.lost : me.lost)}` : '—'}</dd></div>
               <div><dt>盾牌挡住</dt><dd>{six ? six.blocked : me.blocked} 次</dd></div>
             </dl>
-            <section className="summary-top" aria-label="全场领得最多">
-              <h3>全场领得最多</h3>
-              {summary.top.length === 0 ? <p className="summary-note">还没有人领到奖励。</p>
+            <section className="summary-top" aria-label={guest ? '全场得分最多' : '全场领得最多'}>
+              <h3>{guest ? '全场得分最多' : '全场领得最多'}</h3>
+              {summary.top.length === 0 ? <p className="summary-note">{guest ? '还没有人得分。' : '还没有人领到奖励。'}</p>
                 : <ol>{summary.top.map((entry, index) => <li key={entry.uid} className={entry.uid === uid ? 'is-me' : ''}>
                   <span className="top-rank">{index + 1}</span>
                   <span className="top-name">{entry.uid === uid ? `${entry.name}（我）` : entry.name}</span>
                   <span className="top-points">{money(entry.points)} <small>{unit}</small></span>
                 </li>)}</ol>}
             </section>
-            <p className="summary-foot">{summary.stats.players} 人挖过 · {summary.stats.claimed} 人领了 · 奖池{summary.over ? '已经分完' : `还剩 ${money(summary.left)} ${unit}`}</p>
+            <p className="summary-foot">
+              {guest
+                ? `${summary.stats.players} 人挖过 · 奖池${summary.over ? '已经分完' : `还剩 ${money(summary.left)} 分`}`
+                : `${summary.stats.players} 人挖过 · ${summary.stats.claimed} 人领了 · 奖池${summary.over ? '已经分完' : `还剩 ${money(summary.left)} ${unit}`}`}
+            </p>
           </>}
       <div className="summary-actions">
         <span>截图就能分享这份战绩</span>

@@ -5,7 +5,8 @@
 //
 // 环境变量：HB_ORIGIN（红包站，本地是开发包模拟器 http://127.0.0.1:8730）、
 // PAGE_ORIGIN（这个网页的来源，令牌的 aud）、JUDGE_ID、MIN_JUDGE_VERSION（只认 v3
-// 起的判定器版本）、CLAIM_KID。Secrets：CLAIM_KEY（签凭证的私钥 JWK）、TICKET_KEY（票据和
+// 起的判定器版本）、CLAIM_KID、GUEST_MODE（GUEST_MODE=true 时开游客模式：大厅 lobby，不认 hb 令牌、不结算）。
+// Secrets：CLAIM_KEY（签凭证的私钥 JWK）、TICKET_KEY（票据和
 // nonce 的 HMAC 密钥），BOT_KEY（只在 Stage：压测机器人的钥匙，见 bots.mjs）。
 
 import { DurableObject } from "cloudflare:workers";
@@ -13,6 +14,7 @@ import { signVoucher } from "../shared/voucher.mjs";
 import { makeNonce, makeTicket, nonceValid, readTicket, TICKET_TTL_MS, verifyIdentity } from "./auth.mjs";
 import { pageFrom } from "./page.mjs";
 import { BOT_BASE, BOT_DIGS_MAX, botKeyValid } from "./bots.mjs";
+import { GUEST_INFO, GUEST_ROOM, guestNameOk, guestUidOf } from "./guest.mjs";
 import { PresenceRoom, SWEEP_QUIET_MS } from "./presence.mjs";
 import { LivePushes } from "./push.mjs";
 import { MineRoom, RoomError } from "./room.mjs";
@@ -22,6 +24,7 @@ import { inScope, outOfScope } from "./scope.mjs";
  * @typedef {{
  *   HB_ORIGIN: string, PAGE_ORIGIN: string, JUDGE_ID: string, MIN_JUDGE_VERSION: string,
  *   CLAIM_KID: string, CLAIM_KEY: string, TICKET_KEY: string, LOCAL_SEED?: string, BOT_KEY?: string,
+ *   GUEST_MODE?: string,
  *   MINE: DurableObjectNamespace<MineObject>, PRESENCE: DurableObjectNamespace<PresenceObject>, ASSETS: Fetcher,
  * }} Env
  */
@@ -159,6 +162,7 @@ export class MineObject extends DurableObject {
    * 同时要的共用一次读（以前每 30 秒那一下，正在挖的人都要等红包站、各读一遍）。
    */
   async info(/** @type {string} */ hongbao) {
+    if (this.env.GUEST_MODE === "true" && hongbao === GUEST_ROOM) return GUEST_INFO;
     const kept = this.infoKept;
     const age = kept ? Date.now() - kept.at : Infinity;
     if (kept && age < INFO_TTL_MS) return kept.info;
@@ -205,6 +209,20 @@ export class MineObject extends DurableObject {
         return json({ nonce: await makeNonce(this.env.TICKET_KEY, hongbao, Date.now()) });
 
       if (route === "POST /hello") {
+        const body = /** @type {{ guest?: unknown, guestId?: unknown, name?: unknown }} */ (await request.json().catch(() => ({})));
+        if (body?.guest === true) {
+          if (this.env.GUEST_MODE !== "true") return json({ message: "没有这个接口" }, 404);
+          if (hongbao !== GUEST_ROOM) return json({ message: "游客只能进大厅" }, 400);
+          if (typeof body.guestId !== "string" || !HONGBAO_ID.test(body.guestId))
+            return json({ message: "游客编号不对" }, 400);
+          const name = guestNameOk(body.name);
+          if (!name) return json({ message: "昵称要 1–20 个字" }, 400);
+          const now = Date.now();
+          const uid = guestUidOf(body.guestId);
+          const info = await this.info(hongbao);
+          const ticket = await makeTicket(this.env.TICKET_KEY, { uid, name, hongbao, exp: now + TICKET_TTL_MS });
+          return json({ ticket, uid, ...(await this.room.state(info, uid, name, now)) });
+        }
         const token = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
         const now = Date.now();
         const identity = await verifyIdentity(token, {

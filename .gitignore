@@ -11,6 +11,7 @@ game/.wrangler/
 # 构建产物
 page/frontend/dist-v3/
 page/frontend/dist-v3-kit/
+page/frontend/dist-v3-pages/
 
 # Minecraft 原版素材是 Mojang 的，不进仓库：npm run assets 照清单取回来（docs/MINECRAFT_ASSETS.md）。
 # 清单（manifest.json、两份 provenance.json）留在仓库里。

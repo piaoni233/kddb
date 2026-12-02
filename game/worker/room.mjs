@@ -26,6 +26,7 @@ import { BOT_BASE, BOT_COUNT, pickCell } from "./bots.mjs";
  *   step?: string, units?: { pool: number, unclaimed: number|null },
  *   openedAt?: string, deadlineAt?: string|null,
  *   scope?: import("./scope.mjs").Scope|null,
+ *   guest?: boolean,
  * }} Info
  */
 /** @typedef {import("../shared/rules.mjs").Game} Game */
@@ -532,15 +533,27 @@ export class MineRoom {
     const game = await this.gameFor(info);
     const player = await this.playerOf(game, uid, name);
     await this.settle(info, game, player, Date.now());
-    await this.topOf(game);
+    await this.topOf(game, info.guest === true);
     return summaryOf(game, player);
   }
 
   /**
    * 前几名：新开的局一直记着；记录以前开的局第一次要时从所有领过的人里算一遍，存下来，
-   * 之后每领一个人更新。
+   * 之后每领一个人更新。游客模式每次重算所有有分的人，不用缓存、不写库。
    */
-  async topOf(/** @type {Game} */ game) {
+  async topOf(/** @type {Game} */ game, guest = false) {
+    if (guest) {
+      const players = await this.storage.list({ prefix: "player:" });
+      /** @type {import("../shared/rules.mjs").TopEntry[]} */
+      let top = [];
+      for (const value of players.values()) {
+        const player = /** @type {Player} */ (value);
+        const latest = this.players.get(player.uid) ?? player;
+        if (totalOf(latest) > 0) top = topWith(top, latest);
+      }
+      game.top = top;
+      return top;
+    }
     if (game.top) return game.top;
     const players = await this.storage.list({ prefix: "player:" });
     /** @type {import("../shared/rules.mjs").TopEntry[]} */
@@ -563,6 +576,8 @@ export class MineRoom {
   async claim(/** @type {Info} */ info, /** @type {number} */ uid, /** @type {string} */ name, now = Date.now()) {
     const game = await this.gameFor(info);
     const player = await this.playerOf(game, uid, name);
+    if (info.guest === true)
+      return { answer: { ok: false, message: "游客模式不结算，分数只记在排行榜上", me: this.me(info, game, player, now) }, broadcast: null };
     if (info.status !== "active" && player.status !== "claimed")
       return { answer: { ok: false, message: "红包已经结束了，没领的奖励作废", me: this.me(info, game, player, now) }, broadcast: null };
     await this.settle(info, game, player, now);

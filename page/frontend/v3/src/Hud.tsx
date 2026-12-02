@@ -3,7 +3,7 @@ import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 
 import { memo, useEffect, useRef, useState } from 'react'
 import { ItemIcon } from '../../src/ItemIcon'
 import { mutedAtom, play, setMuted } from './sound'
-import { blockedAtom, chestNoteAtom, claim, claimingAtom, creeperShownAtom, digIntervalAtom, heldAtom, focusRequestAtom, gameAtom, hongbaoAtom, jpTargetAtom, itemsVersionAtom, meAtom, readyAtAtom, settledAtom, slowUntilAtom, summaryOpenAtom, totalOf } from './state'
+import { blockedAtom, chestNoteAtom, claim, claimingAtom, creeperShownAtom, digIntervalAtom, heldAtom, focusRequestAtom, gameAtom, guestAtom, hongbaoAtom, jpTargetAtom, itemsVersionAtom, meAtom, readyAtAtom, settledAtom, slowUntilAtom, summaryOpenAtom, totalOf } from './state'
 import { madeWords, outOfPicks } from './items'
 import { money, unitsOf } from './types'
 import { crystalPercent, eyeStatus, openSpecial } from './eye'
@@ -81,11 +81,12 @@ export function useCooling() {
 export function TopBar({ onRules }: { onRules: () => void }) {
   const me = useAtomValue(meAtom)
   const hongbao = useAtomValue(hongbaoAtom)
+  const guest = useAtomValue(guestAtom)
   const claiming = useAtomValue(claimingAtom)
   const settled = useAtomValue(settledAtom)
   const blocked = useAtomValue(blockedAtom)
   const [confirming, setConfirming] = useState(false)
-  const unit = hongbao?.unit ?? 'LDC'
+  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
   const claimed = me?.status === 'claimed'
   // 手里没有分：领了也是 0，按钮不能点（末影箱里的也算）
   const empty = !!me && !claimed && totalOf(me) <= 0
@@ -107,11 +108,12 @@ export function TopBar({ onRules }: { onRules: () => void }) {
       </strong>
     </div>
     <div className="claim">
-      {settled ? <span className="claim-done">领取完成</span>
-        : <button type="button" className="claim-button" disabled={claiming === 'working' || empty} aria-expanded={asks ? confirming : undefined}
-          onClick={() => asks ? setConfirming(true) : void claim()}>
-          {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? '重新提交' : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
-        </button>}
+      {guest ? <span className="claim-done">游客模式</span>
+        : settled ? <span className="claim-done">领取完成</span>
+          : <button type="button" className="claim-button" disabled={claiming === 'working' || empty} aria-expanded={asks ? confirming : undefined}
+            onClick={() => asks ? setConfirming(true) : void claim()}>
+            {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? '重新提交' : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
+          </button>}
     </div>
     <SoundButton />
     <button type="button" className="rules-button" onClick={onRules} aria-label="怎么玩">?</button>
@@ -178,11 +180,12 @@ function SoundButton() {
 export function BottomBar() {
   const game = useAtomValue(gameAtom)
   const hongbao = useAtomValue(hongbaoAtom)
+  const guest = useAtomValue(guestAtom)
   const setFocus = useSetAtom(focusRequestAtom)
   const setSummary = useSetAtom(summaryOpenAtom)
   const jpTarget = useAtomValue(jpTargetAtom)
   if (!game) return null
-  const unit = hongbao?.unit ?? 'LDC'
+  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
   const status = eyeStatus(game.cards, game.rules.eyeEvery)
   // 开着好几个特殊区块时，说 JP 指着的那个（离你最近的）
   const pointed = status.kind === 'special' ? game.cards.find(card => card.id === jpTarget && openSpecial(card)) : undefined
@@ -192,7 +195,7 @@ export function BottomBar() {
     <div className="game-info">
       <span className="info-line">
         <span>奖池还剩 <b><Tween value={game.left} format={money} /></b> {unit}</span>
-        <span className="info-people">{game.stats.players} 人在挖 · {game.stats.claimed} 人已领</span>
+        <span className="info-people">{guest ? `${game.stats.players} 人在挖` : `${game.stats.players} 人在挖 · ${game.stats.claimed} 人已领`}</span>
       </span>
       <Deadline deadlineAt={game.deadlineAt} wrapUpAt={game.wrapUpAt} over={game.over} />
       {eye.kind === 'special' ? <button type="button" className="eye-status is-treasure" onClick={() => setFocus({ cardId: eye.card.id, at: Date.now() })}><ItemIcon kind="eye" size={14} />{regionName(eye.card)}开了，点这里过去</button>
@@ -202,6 +205,7 @@ export function BottomBar() {
         <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M2 16h16M3 13l4-4 3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
         收益
       </button>
+      <a className="source-link" href="https://github.com/LeUKi/kddb" target="_blank" rel="noreferrer">源码：LeUKi/kddb</a>
     </div>
   </footer>
 }
@@ -239,7 +243,8 @@ function clock(ms: number) {
 export function Rules({ onClose, onPractice }: { onClose: () => void; onPractice: () => void }) {
   const game = useAtomValue(gameAtom)
   const hongbao = useAtomValue(hongbaoAtom)
-  const unit = hongbao?.unit ?? 'LDC'
+  const guest = useAtomValue(guestAtom)
+  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
   const rules = game?.rules
   return <div className="rules-backdrop" onClick={onClose}>
     <section className="rules" role="dialog" aria-modal="true" aria-label="怎么玩" onClick={event => event.stopPropagation()}>

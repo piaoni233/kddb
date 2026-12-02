@@ -264,6 +264,8 @@ button.eye-status { cursor: pointer; }
 .info-people { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .info-deadline { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .summary-toggle { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 3px 9px; color: var(--ink); background: #242d34; border: 1px solid #56636b; border-radius: 6px; }
+.source-link { flex: none; color: var(--muted); font-size: 11px; line-height: 1; text-decoration: none; opacity: .78; }
+.source-link:hover { color: var(--ink); opacity: 1; text-decoration: underline; }
 .card-left li.is-crystal { color: #d9b8f0; }
 
 /* —— 收益卡：点“收益”打开，这一局结束时弹一次；排成能直接截图的一张 —— */
@@ -347,7 +349,12 @@ button.eye-status { cursor: pointer; }
 
 /* —— 开局、登录、出错 —— */
 .state-card { display: grid; gap: 12px; place-items: center; margin: auto; padding: 24px; text-align: center; }
+.state-card h2 { margin: 0; font-size: 19px; }
+.state-card .guest-desc { max-width: 280px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.state-card .guest-problem { margin: 0; color: #e8897e; font-size: 13px; }
+.state-card input { width: min(240px, 78vw); padding: 9px 12px; color: var(--ink); font-size: 15px; background: #151b20; border: 1px solid #56636b; border-radius: 8px; }
 .state-card button { padding: 9px 18px; color: #1b1408; font-weight: 650; background: linear-gradient(#f1c57f, #d79b4f); border: 0; border-radius: 8px; }
+.state-card button:disabled { opacity: .45; cursor: not-allowed; }
 .sheen { width: 180px; height: 120px; border-radius: 8px; background: linear-gradient(110deg, #222b35 30%, #3a3328 45%, #222b35 60%); background-size: 250% 100%; animation: sheen 1.6s linear infinite; }
 @keyframes sheen { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 
@@ -402,11 +409,12 @@ button.eye-status { cursor: pointer; }
   .zoom-float button { width: 32px; height: 32px; font-size: 16px; }
   .zoom-float span { display: none; }
   /* 底栏固定几行：奖池和人数一行，截止和收益一行，开了末地宝藏再一行；长了省略，不换行（高度一变，地图就重新对准） */
-  .game-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "line line" "deadline summary" "eye eye"; align-items: center; white-space: nowrap; }
+  .game-info { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "line line line" "deadline summary source" "eye eye eye"; align-items: center; white-space: nowrap; }
   .info-line { display: inline-flex; grid-area: line; gap: 10px; min-width: 0; overflow: hidden; }
   .info-people { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .info-deadline { grid-area: deadline; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .game-info .summary-toggle { grid-area: summary; margin-left: 0; }
+  .game-info .source-link { grid-area: source; }
   .game-info .eye-status { grid-area: eye; justify-self: start; max-width: 100%; overflow: hidden; }
   .game-info .eye-status, .game-info .summary-toggle { box-sizing: border-box; height: 22px; line-height: 1; }
   /* 卡片信息固定两行（标题一行、剩下的一行）：换卡时底栏不变高，地图不跟着改大小 */
