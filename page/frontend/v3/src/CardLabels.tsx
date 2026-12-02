@@ -42,7 +42,7 @@ export function CardLabels({ card }: { card: PublicCard }) {
         <Watchers cardId={card.id} />
       </span>
       {deep && shown ? <Leftovers card={card} /> : <span className="card-progress">
-        {card.finished ? '挖完了' : `已挖 ${dug}/${card.cells.length - fixed}`}
+        {card.destroyed ? '已关闭/作废' : card.finished ? '挖完了' : `已挖 ${dug}/${card.cells.length - fixed}`}
       </span>}
     </div>
     <div className="card-foot">

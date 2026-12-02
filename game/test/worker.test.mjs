@@ -8,9 +8,9 @@ import { inScope, outOfScope } from "../worker/scope.mjs";
 import { LivePushes, PUSH_EVERY_MS } from "../worker/push.mjs";
 import { EMOTE_GAP_MS, FLUSH_MS, FOLLOW_MAX, PresenceRoom, SLOT_PX, STALE_MS, SWEEP_MS, SWEEP_QUIET_MS } from "../worker/presence.mjs";
 import { readFileSync } from "node:fs";
-import { BOT_BASE, botKeyValid } from "../worker/bots.mjs";
-import { GUEST_BASE, GUEST_INFO, guestNameOk, guestUidOf } from "../worker/guest.mjs";
-import { newCard } from "../shared/rules.mjs";
+import { BOT_BASE, BOT_COUNT, BOT_NAMES, botKeyValid, botNameOf, botTarget, botUidOf, isBotUid, isWildUid, nextBotDelayMs, pickCell, wildNames, wildUidOf, WILD_BASE, WILD_BATCH_SIZE } from "../worker/bots.mjs";
+import { GUEST_BASE, GUEST_INFO, GUEST_INFOS, GUEST_ROOMS, aggregateLobby, dayOf, guestInfoOf, guestNameOk, guestRoomOf, guestUidOf, isGuestUid } from "../worker/guest.mjs";
+import { destroyDepletedCards, newCard, positiveCellsLeft, totalOf } from "../shared/rules.mjs";
 
 const SITE = "http://127.0.0.1:8730";
 const PAGE = "http://127.0.0.1:8787";
@@ -589,16 +589,31 @@ describe("余量提示（docs/V3_ITEMS.md §25）", () => {
 describe("Stage 压测机器人", () => {
   it("照规则挖：轮着换机器人，每格都有推送，地图会长；没设钥匙的环境不认", async () => {
     const room = new MineRoom(memory(), tools);
-    const big = { ...info, params: { boardSpec: "5", smallReward: 1, initialChances: 2 } };
+    const big = { ...info, params: { boardSpec: "5", smallReward: 1, initialChances: 4 } };
     let n = 0;
     const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
-    const out = await room.botDigs(big, 200, NOW, random);
-    assert.equal(out.dug, 200);
-    assert.equal(out.seq, 200);
-    assert.equal(out.pushes.length, 200);
-    assert.ok(out.cards > 3, `cards ${out.cards}`);
+    // 52 个人机，每人 4 次机会；同一时刻每人只能挖一格，蜘蛛网还会缠住几秒，
+    // 所以每轮之间要隔 20 秒，等冷却和缠绕都过去
+    let dug = 0;
+    let pushes = 0;
+    let cards = 1;
+    let seq = 0;
+    /** @type {Awaited<ReturnType<MineRoom["botDigs"]>>|null} */
+    let out = null;
+    for (let round = 0; round < 4; round++) {
+      out = await room.botDigs(big, 50, NOW + round * 20000, random);
+      dug += out.dug;
+      pushes += out.pushes.length;
+      cards = out.cards;
+      seq = out.seq;
+      if (dug >= 200) break;
+    }
+    assert.equal(dug, 200);
+    assert.equal(seq, 200);
+    assert.equal(pushes, 200);
+    assert.ok(cards > 3, `cards ${cards}`);
     const diggers = new Set(out.pushes.map(([, cell]) => cell.cell.uid));
-    assert.ok(diggers.size >= 100 && [...diggers].every((uid) => uid >= BOT_BASE));
+    assert.ok(diggers.size >= 45 && [...diggers].every((uid) => uid >= BOT_BASE));
     assert.match(out.pushes[0][1].cell.name, /^机器人 \d+$/);
     assert.equal(botKeyValid("k", undefined), false);
     assert.equal(botKeyValid(null, "k"), false);
@@ -1003,14 +1018,15 @@ describe("游客模式", () => {
     assert.equal(guestNameOk(123), null);
   });
 
-  it("GUEST_INFO 开局：奖池 10000、整数分步进、20 次机会、间隔 1 秒、无截止时间", async () => {
+  it("GUEST_INFO 开局（标准间）：奖池 10000、整数分步进、30 次机会、间隔 1 秒、无截止时间、单位 MC", async () => {
     const room = new MineRoom(memory(), tools);
     const { game } = await room.state(GUEST_INFO, 800000001, "阿土", NOW);
     assert.equal(game.pool, 10000);
     assert.equal(game.rules.step, "1");
-    assert.equal(game.rules.initialChances, 20);
+    assert.equal(game.rules.initialChances, 30);
     assert.equal(game.rules.digInterval, 1);
     assert.equal(game.deadlineAt, null);
+    assert.equal(GUEST_INFO.unit, "MC");
   });
 
   it("游客能挖一格", async () => {
@@ -1020,13 +1036,18 @@ describe("游客模式", () => {
     assert.equal(answer.ok, true);
   });
 
-  it("排行榜含机器人：每次重算所有有分的人，含机器人且全部 points > 0", async () => {
-    const room = new MineRoom(memory(), tools);
+  it("本房间榜：全员含 0 分/负分，人机+真人同榜，已离场保留", async () => {
+    const store = memory();
+    const room = new MineRoom(store, tools);
     await room.state(GUEST_INFO, 800000001, "阿土", NOW);
     let n = 0;
     const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
     let t = NOW + 2000;
-    await room.botDigs(GUEST_INFO, 50, t, random);
+    // 人机多挖几轮（每次推进 2000ms，1 秒间隔下每人每轮只能挖一格）
+    for (let round = 0; round < 4; round++) {
+      t += 2000;
+      await room.botDigs(GUEST_INFO, 10, t, random);
+    }
     // 游客再挖几张未开的格子（每次推进 2000ms）
     const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
     let dugByGuest = 0;
@@ -1041,17 +1062,342 @@ describe("游客模式", () => {
       }
       if (dugByGuest >= 5) break;
     }
+    // 一个没挖过的真人（0 分）和一个负分玩家也要在榜上
+    await room.state(GUEST_INFO, 800000002, "小明", t);
+    store.map.set("player:799999999", { uid: 799999999, name: "负分客", points: -5, chest: 0, digs: 3, status: "playing" });
     const summary = await room.summary(GUEST_INFO, 800000001, "阿土");
     assert.ok(summary.top.length > 0, "top should not be empty");
-    assert.ok(summary.top.every((entry) => entry.points > 0), "all top entries must have points > 0");
-    assert.ok(summary.top.some((entry) => entry.name.startsWith("机器人") && entry.points > 0), "top should include a bot with points > 0");
+    assert.ok(summary.top.some((entry) => entry.uid === 800000002 && entry.points === 0), "0 分的真人要在榜上");
+    assert.ok(summary.top.some((entry) => entry.uid === 799999999 && entry.points === -5), "负分玩家要在榜上");
+    assert.ok(summary.top.some((entry) => isBotUid(entry.uid)), "榜上要有固定人机");
+    assert.ok(summary.top.some((entry) => isWildUid(entry.uid)), "榜上要有野人机");
+    assert.ok(summary.top.some((entry) => entry.uid === 800000001), "挖过的真人要在榜上");
+    assert.deepEqual(
+      summary.top.map((entry) => entry.points),
+      [...summary.top.map((entry) => entry.points)].sort((a, b) => b - a),
+      "榜按分从高到低",
+    );
   });
 
-  it("游客领取被拒：提示不结算", async () => {
+  it("单机模式结算发 MC：见好就收进累计，不签凭证、不发钱，再结算不重复记", async () => {
+    const store = memory();
+    const room = new MineRoom(store, tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    // 挖到有分为止（每次推进 2000ms）
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    let t = NOW + 2000;
+    let points = 0;
+    outer: for (const card of Object.values(game.cards)) {
+      if (card.finished) continue;
+      for (let idx = 0; idx < card.opened.length; idx++) {
+        if (card.opened[idx] === null && card.fixed?.[idx] === undefined) {
+          t += 2000;
+          const res = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: card.id, index: idx }, t);
+          if (res.answer.ok) {
+            const player = room.players.get(800000001);
+            points = player ? totalOf(player) : 0;
+            if (points > 0) break outer;
+          }
+        }
+      }
+    }
+    assert.ok(points > 0, "先挖到分");
+    const first = await room.claim(GUEST_INFO, 800000001, "阿土", t + 1000);
+    assert.equal(first.answer.ok, true);
+    assert.equal(first.answer.points, points);
+    assert.equal(first.answer.banked, points);
+    assert.equal("voucher" in first.answer, false, "结算不签凭证");
+    assert.ok(first.broadcast && first.broadcast.type === "claim");
+    const second = await room.claim(GUEST_INFO, 800000001, "阿土", t + 2000);
+    assert.equal(second.answer.ok, true);
+    assert.equal(second.answer.points, points);
+    assert.equal(second.answer.banked, points, "再结算不重复记");
+    assert.equal(second.broadcast, null);
+    // 换一个房间实例、同一份存储，累计还在
+    const room2 = new MineRoom(store, tools);
+    const board = await room2.board(GUEST_INFO, t + 3000);
+    assert.deepEqual(board.banks, [{ uid: 800000001, name: "阿土", banked: points, days: { [dayOf(t + 1000)]: points } }]);
+    const lobby = aggregateLobby([{ room: "lobby-normal", cards: 1, players: board.players, banks: board.banks, feed: [] }], t + 3000);
+    assert.deepEqual(lobby.total, [{ uid: 800000001, name: "阿土", points }]);
+    assert.deepEqual(lobby.today, [{ uid: 800000001, name: "阿土", points }]);
+  });
+
+  it("手里没有 MC 时不结算", async () => {
     const room = new MineRoom(memory(), tools);
     await room.state(GUEST_INFO, 800000001, "阿土", NOW);
     const { answer } = await room.claim(GUEST_INFO, 800000001, "阿土", NOW);
     assert.equal(answer.ok, false);
-    assert.match(String(answer.message), /不结算/);
+    assert.match(String(answer.message), /不用结算/);
+  });
+});
+
+describe("单机模式 v2（DESIGN-V2.md 定稿）", () => {
+  it("三房间配置：稿子 40/30/20、苦力怕 0/60/60、末影之眼 3/3/2、单位 MC；lobby 旧地址映射到标准间", async () => {
+    assert.deepEqual(GUEST_ROOMS, ["lobby-easy", "lobby-normal", "lobby-tough"]);
+    const easy = GUEST_INFOS["lobby-easy"];
+    const normal = GUEST_INFOS["lobby-normal"];
+    const tough = GUEST_INFOS["lobby-tough"];
+    assert.equal(easy.params.initialChances, 40);
+    assert.equal(easy.params.creeper, 0);
+    assert.equal(easy.params.eyeEvery, 3);
+    assert.equal(normal.params.initialChances, 30);
+    assert.equal(normal.params.creeper, 60);
+    assert.equal(normal.params.eyeEvery, 3);
+    assert.equal(tough.params.initialChances, 20);
+    assert.equal(tough.params.creeper, 60);
+    assert.equal(tough.params.eyeEvery, 2);
+    for (const info of [easy, normal, tough]) assert.equal(info.unit, "MC");
+    assert.equal(guestInfoOf("lobby"), normal);
+    assert.equal(guestInfoOf("lobby-easy").id, "lobby-easy");
+    assert.equal(guestInfoOf("hb1"), null);
+    assert.equal(guestRoomOf("lobby"), "lobby-normal");
+    assert.equal(guestRoomOf("lobby-tough"), "lobby-tough");
+    assert.equal(guestRoomOf("hb1"), null);
+  });
+
+  it("52 名池：Gemini 24 在前、反重力 28 在后，固定 uid，不标身份", () => {
+    assert.equal(BOT_NAMES.length, 52);
+    assert.equal(new Set(BOT_NAMES).size, 52);
+    assert.ok(BOT_NAMES.every((name) => name.length >= 1 && name.length <= 20));
+    assert.ok(BOT_NAMES.every((name) => !/机器人|陪玩|人机/.test(name)), "名字即原样，不挂人机徽标");
+    assert.equal(BOT_NAMES[0], "老矿工");
+    assert.equal(BOT_NAMES[23], "矿里有我");
+    assert.equal(BOT_NAMES[24], "不挖脚下");
+    assert.equal(BOT_NAMES[51], "WaWaWa");
+    assert.equal(botUidOf(0), BOT_BASE);
+    assert.equal(botUidOf(51), BOT_BASE + 51);
+    assert.equal(botNameOf(52), null);
+    assert.equal(isBotUid(BOT_BASE + 51), true);
+    assert.equal(isBotUid(BOT_BASE + 52), false);
+    assert.equal(isBotUid(800000001), false);
+  });
+
+  it("野人机：随机英文名、不持久 uid，不进 800M/900M 段", () => {
+    let n = 0;
+    const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
+    const names = wildNames(2, random);
+    assert.equal(names.length, 2);
+    assert.equal(new Set(names).size, 2);
+    assert.ok(names.every((name) => /^[A-Za-z]+$/.test(name)));
+    assert.equal(WILD_BATCH_SIZE, 2);
+    assert.equal(wildUidOf(1, 0), WILD_BASE + 1000);
+    assert.equal(wildUidOf(2, 1), WILD_BASE + 2001);
+    assert.notEqual(wildUidOf(1, 0), wildUidOf(2, 0));
+    assert.equal(isWildUid(wildUidOf(1, 0)), true);
+    assert.equal(isGuestUid(wildUidOf(1, 0)), false);
+    assert.equal(isBotUid(wildUidOf(1, 0)), false);
+  });
+
+  it("botTarget（§4.3）：开局少、每 2 张新图补 1 个、上限按真人档位", () => {
+    assert.equal(botTarget(0, 1), 0);
+    assert.equal(botTarget(1, 1), 2);
+    assert.equal(botTarget(1, 3), 3);
+    assert.equal(botTarget(1, 5), 3);
+    assert.equal(botTarget(2, 9), 2);
+    assert.equal(botTarget(3, 9), 2);
+    assert.equal(botTarget(5, 1), 1);
+    assert.equal(botTarget(5, 5), 3);
+    assert.equal(botTarget(7, 1), 0);
+    assert.equal(botTarget(7, 9), 4);
+    assert.equal(botTarget(10, 9), 2);
+    assert.equal(botTarget(13, 9), 0);
+  });
+
+  it("nextBotDelayMs：随机 0–10 秒", () => {
+    for (let i = 0; i < 200; i++) {
+      const delay = nextBotDelayMs();
+      assert.ok(delay >= 0 && delay < 10000, `delay ${delay}`);
+    }
+    assert.equal(nextBotDelayMs(() => 0), 0);
+    assert.equal(nextBotDelayMs(() => 0.999), 9990);
+  });
+
+  it("pickCell：难度分档避雷，失误时盲挖，卡都挖完返回 null", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    const card = game.cards[1];
+    const tntIdx = card.deck.indexOf("tnt");
+    assert.ok(tntIdx >= 0, "卡 1 里要有 TNT 才能测避雷");
+    // 挖开 TNT 这一格：它周围 8 格是危险区
+    card.opened[tntIdx] = { uid: 1, name: "a", at: NOW };
+    const size = Math.sqrt(card.deck.length);
+    const neighbors = new Set();
+    const row = Math.floor(tntIdx / size);
+    const col = tntIdx % size;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        const r = row + dr;
+        const c = col + dc;
+        if (r >= 0 && r < size && c >= 0 && c < size) neighbors.add(r * size + c);
+      }
+    }
+    // 刺激难度：不失误时挑的格子不在危险区
+    const seq = [0.5, 0.0, 0.0];
+    const scripted = () => seq.shift() ?? 0.5;
+    const picked = pickCell(game, scripted, "tough");
+    assert.ok(picked, "要有能挖的格子");
+    assert.equal(picked.cardId, 1);
+    assert.ok(!neighbors.has(picked.index), `挑的 ${picked.index} 不能在 TNT 周围`);
+    assert.equal(card.opened[picked.index], null);
+    // 失误（random 全 0）时盲挖第一格未开格子
+    const firstCovered = card.deck.findIndex((_, index) => card.opened[index] === null && card.fixed?.[index] === undefined);
+    const blind = pickCell(game, () => 0, "tough");
+    assert.equal(blind.cardId, 1);
+    assert.equal(blind.index, firstCovered);
+    // 卡都挖完：null
+    for (const each of Object.values(game.cards)) each.finished = true;
+    assert.equal(pickCell(game, () => 0.5, "normal"), null);
+  });
+
+  it("三榜聚合：总榜读累计（人机+真人同榜）、今日榜只计真人、野人机即使有 bank 记录也被过滤", () => {
+    const today = dayOf(NOW);
+    const rooms = [
+      {
+        room: "lobby-easy", cards: 2,
+        players: [{ uid: 800000001, name: "阿土", points: 5, digs: 3 }],
+        banks: [
+          { uid: 800000001, name: "阿土", banked: 130, days: { [today]: 100, "2026-11-05": 30 } },
+          { uid: 900000000, name: "老矿工", banked: 500, days: { [today]: 500 } },
+          { uid: 950000001, name: "IronMiner", banked: 999, days: { [today]: 999 } },
+        ],
+        feed: [],
+      },
+      {
+        room: "lobby-normal", cards: 1, players: [],
+        banks: [{ uid: 800000001, name: "阿土", banked: 30, days: { [today]: 30 } }],
+        feed: [],
+      },
+    ];
+    const lobby = aggregateLobby(rooms, NOW);
+    assert.deepEqual(lobby.total, [
+      { uid: 900000000, name: "老矿工", points: 500 },
+      { uid: 800000001, name: "阿土", points: 160 },
+    ]);
+    assert.deepEqual(lobby.today, [{ uid: 800000001, name: "阿土", points: 130 }]);
+    assert.equal(lobby.rooms[0].room, "lobby-easy");
+    assert.equal(lobby.rooms[0].players[0].name, "阿土");
+  });
+
+  it("机器人一次一格、每秒一次：count=1 只挖一格，同一人机 1 秒内第二次挖被挡下", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const one = await room.botDigs(GUEST_INFO, 1, NOW + 2000, () => 0.99);
+    assert.equal(one.dug, 1);
+    assert.equal(one.actors.length, 1);
+    assert.ok(["named", "wild"].includes(one.actors[0].kind));
+    // 同一人机 1 秒内再挖：被 cooling 挡下
+    const first = await room.botDigs(GUEST_INFO, 1, NOW + 3000, () => 0.99, { bots: [0] });
+    assert.equal(first.dug, 1);
+    const second = await room.botDigs(GUEST_INFO, 1, NOW + 3500, () => 0.99, { bots: [0] });
+    assert.equal(second.dug, 0);
+    assert.equal(second.actors.length, 0);
+  });
+
+  it("野人机：只进当局榜、不进累计；同一批离场完后刷出下一批新名字", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    let n = 0;
+    const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
+    let t = NOW + 2000;
+    // 多挖几轮，等野人机进场并挖上几格
+    for (let round = 0; round < 6; round++) {
+      t += 2000;
+      await room.botDigs(GUEST_INFO, 5, t, random);
+    }
+    const batch1 = await room.wildState();
+    assert.ok(batch1, "野人机第一批要刷出来");
+    assert.equal(batch1.slots.length, 2);
+    const board1 = await room.board(GUEST_INFO, t);
+    const wildOnBoard = board1.players.filter((entry) => isWildUid(entry.uid));
+    assert.ok(wildOnBoard.length > 0, "野人机要在当局榜上");
+    assert.ok(board1.banks.every((bank) => !isWildUid(bank.uid)), "野人机没有累计记录");
+    const lobby1 = aggregateLobby([{ room: "lobby-normal", cards: 1, players: board1.players, banks: board1.banks, feed: [] }], t);
+    assert.ok(lobby1.total.every((entry) => !isWildUid(entry.uid)), "野人机不进总榜");
+    // 把第一批野人机的稿子、附魔镐、附魔台都清零，下一轮它们离场（不结算进累计）
+    for (const slot of batch1.slots) {
+      const player = room.players.get(slot.uid);
+      if (!player) continue;
+      player.chances = 0;
+      player.items.pick = { h: 0, v: 0, x: 0 };
+      player.items.table = 0;
+    }
+    t += 5000;
+    await room.botDigs(GUEST_INFO, 5, t, random);
+    const batch1After = await room.wildState();
+    assert.ok(batch1After.slots.every((slot) => slot.left), "第一批野人机都离场了");
+    const board2 = await room.board(GUEST_INFO, t);
+    assert.ok(board2.banks.every((bank) => !isWildUid(bank.uid)), "离场的野人机还是不进累计");
+    // 再调一次：刷出第二批，新名字、新 uid
+    t += 2000;
+    await room.botDigs(GUEST_INFO, 5, t, random);
+    const batch2 = await room.wildState();
+    assert.equal(batch2.batch, batch1.batch + 1);
+    assert.ok(batch2.slots.every((slot) => !slot.left));
+    assert.ok(batch2.slots.every((slot) => !batch1.slots.some((old) => old.uid === slot.uid)), "第二批 uid 全换了");
+    assert.ok(batch2.slots.every((slot) => !batch1.slots.some((old) => old.name === slot.name)), "第二批名字全换了");
+  });
+
+  it("人机道具和真人同机制：挖到望远镜进道具栏，走同一条 use 路径用掉；只剩附魔镐时也走同一条 use 路径", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    const card = game.cards[1];
+    const spyIdx = card.deck.indexOf("spyglass");
+    assert.ok(spyIdx >= 0, "卡 1 里要有望远镜");
+    const botUid = botUidOf(0);
+    const botName = botNameOf(0);
+    const t = NOW + 2000;
+    const dug = await room.dig(GUEST_INFO, botUid, botName, { cardId: 1, index: spyIdx }, t);
+    assert.equal(dug.answer.ok, true);
+    const bot = room.players.get(botUid);
+    assert.ok((bot.spyglasses ?? 0) >= 1, "挖到望远镜进道具栏");
+    // 望远镜用在另一格没挖开的格子上：同一条 room.use 路径
+    const target = card.deck.findIndex((_, index) => card.opened[index] === null && card.fixed?.[index] === undefined && index !== spyIdx);
+    const used = await room.use(GUEST_INFO, botUid, botName, { item: "spyglass", cardId: 1, index: target }, t + 2000);
+    assert.equal(used.answer.ok, true);
+    assert.ok(used.answer.peek, "望远镜返回 peek");
+    assert.equal(used.answer.peek.cardId, 1);
+    assert.equal(used.answer.peek.index, target);
+    assert.equal(bot.spyglasses, 0, "用掉一个");
+    // 只剩附魔镐的人机：botDigs 走同一条 use 路径用附魔镐挖，挖完离场结算
+    const bot1Uid = botUidOf(1);
+    const bot1Name = botNameOf(1);
+    const bot1 = await room.playerOf(game, bot1Uid, bot1Name);
+    bot1.chances = 0;
+    bot1.items.pick = { h: 1, v: 0, x: 0 };
+    bot1.items.table = 0;
+    const out = await room.botDigs(GUEST_INFO, 1, t + 4000, () => 0.99, { bots: [1] });
+    assert.equal(out.dug, 1);
+    assert.equal(bot1.items.pick.h, 0, "附魔镐用掉一次");
+    assert.equal(bot1.status, "claimed", "稿子用完离场结算");
+    assert.equal(out.actors[0].left, true);
+  });
+
+  it("房间挖空一张卡就销毁：只剩眼时不销毁，眼挖完销毁，再挖被拒", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    const card = game.cards[1];
+    const size = card.deck.length;
+    // 把卡 1 摆成 2 个绿宝石 + 1 只眼 + 其余 TNT
+    card.deck = Array.from({ length: size }, (_, index) => (index === 0 || index === 1 ? "emerald" : index === 2 ? "eye" : "tnt"));
+    card.opened = Array.from({ length: size }, () => null);
+    delete card.fixed;
+    assert.equal(positiveCellsLeft(card), 3);
+    let t = NOW + 2000;
+    for (const index of [0, 1]) {
+      const res = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: 1, index }, t);
+      assert.equal(res.answer.ok, true);
+      t += 2000;
+    }
+    assert.equal(card.destroyed, undefined, "只剩眼时不销毁");
+    const eye = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: 1, index: 2 }, t);
+    assert.equal(eye.answer.ok, true);
+    assert.equal(card.destroyed, true, "眼挖完就销毁");
+    assert.equal(card.finished, true);
+    const again = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: 1, index: 3 }, t + 2000);
+    assert.equal(again.answer.ok, false);
+    assert.match(String(again.answer.message), /作废/);
   });
 });

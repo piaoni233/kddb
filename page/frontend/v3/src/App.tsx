@@ -3,11 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CaveScene } from '../../src/CaveScene'
 import { Guide, GUIDE_SEEN } from './Guide'
 import { GuestName } from './GuestName'
+import { Lobby } from './Lobby'
 import { OwnerCard, ownerSeenKey } from './Owner'
 import { BottomBar, Rules, TopBar } from './Hud'
 import { MapView } from './MapView'
 import { installSound } from './sound'
-import { gameAtom, guestAtom, hongbaoAtom, meAtom, phaseAtom, problemAtom, signIn, start, startGuest, summaryOpenAtom, toastAtom } from './state'
+import { gameAtom, guestAtom, hongbaoAtom, leaveToLobby, meAtom, phaseAtom, problemAtom, signIn, start, startGuest, summaryOpenAtom, toastAtom } from './state'
 import { SummaryCard } from './Summary'
 import { ItemDialogs } from './Dialogs'
 
@@ -88,17 +89,18 @@ export function App() {
     {phase === 'starting' ? <div className="state-card"><div className="sheen" /><p>正在打开矿洞…</p></div>
       : phase === 'login' ? <div className="state-card"><p>登录以后才能挖宝</p><button type="button" onClick={() => void signIn()}>登录</button></div>
         : phase === 'guest-name' ? <GuestName onSubmit={name => void startGuest(name)} />
+          : phase === 'lobby' ? <Lobby />
           : phase === 'error' ? <div className="state-card"><p>{problem}</p><button type="button" onClick={() => void start()}>再试一次</button></div>
             : phase === 'out' ? <div className="state-card"><p>{problem}</p></div>
             : <>
-              <TopBar onRules={() => setRules(true)} />
+              <TopBar onRules={() => setRules(true)} onLobby={guest ? () => void leaveToLobby() : undefined} />
               <MapView />
               <BottomBar />
             </>}
     {rules ? <Rules onClose={() => setRules(false)} onPractice={() => { setRules(false); setGuide(true) }} /> : null}
     {phase === 'ready' ? <ItemDialogs /> : null}
     {owner && game ? <OwnerCard onClose={closeOwner} /> : null}
-    {guide && game ? <Guide rules={game.rules} unit={guest ? '分' : hongbao?.unit ?? 'LDC'} onClose={closeGuide} /> : null}
+    {guide && game ? <Guide rules={game.rules} unit={guest ? 'MC' : hongbao?.unit ?? 'LDC'} onClose={closeGuide} /> : null}
     {summary && phase === 'ready' ? <SummaryCard reason={summary} onClose={closeSummary} /> : null}
     <Toast />
     {KEEP_DRAWING ? <div className="keep-drawing" aria-hidden="true" /> : null}

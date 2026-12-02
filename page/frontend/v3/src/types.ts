@@ -52,6 +52,8 @@ export interface PublicCard {
   /** 还剩什么（旧局的卡没有 eye 这一项）；余量提示不显示的局（rules.hint 'hide'，docs/V3_ITEMS.md §25）游戏站不发 */
   left?: Partial<Record<Kind, number>>
   finished: boolean
+  /** 单机模式 v2：没有积分可得时销毁（正分值格子剩 0），剩余格子作废；和监守者的 closed 不是一回事 */
+  destroyed?: boolean
 }
 export interface FeedItem {
   seq: number; uid: number; name: string; kind: Kind; cardId: number; index: number
@@ -125,7 +127,11 @@ export interface State { game: PublicGame; me: Me; blocked: string | null; drain
 
 /** 逐格记录：挖到什么（k）、这一格加减多少分（a）、挖完手里多少分（p）、盾牌挡住了（b）。 */
 export interface Step { k: Kind | 'poison' | 'creeper' | 'warden' | 'ender' | 'vault'; a: number; p: number; b?: 1 }
-export interface TopEntry { uid: number; name: string; points: number }
+export interface TopEntry { uid: number; name: string; points: number; digs?: number; left?: boolean }
+/** 单机模式 v2 大厅三榜（game/worker/guest.mjs aggregateLobby）：总榜/今日榜按累计 MC 排。 */
+export interface LobbyEntry { uid: number; name: string; points: number }
+export interface LobbyRoom { room: string; cards: number; players: TopEntry[]; feed: FeedItem[] }
+export interface Lobby { rooms: LobbyRoom[]; total: LobbyEntry[]; today: LobbyEntry[] }
 /** 收益卡（game/shared/rules.mjs 的 summaryOf）。 */
 export interface Summary {
   me: {

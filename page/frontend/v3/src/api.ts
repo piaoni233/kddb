@@ -1,5 +1,5 @@
 import { liveMessages } from './live'
-import type { DigResult, Live, LiveStep, Me, Peek, PublicCard, Shape, State, Summary } from './types'
+import type { DigResult, Live, LiveStep, Lobby, Me, Peek, PublicCard, Shape, State, Summary } from './types'
 
 declare const __API_BASE__: string
 
@@ -158,8 +158,14 @@ export class GameApi {
   claim() {
     return this.call<
       | { ok: true; voucher: string; points: number; me: Me }
+      | { ok: true; points: number; banked: number; me: Me }
       | { ok: false; message: string; me: Me }
     >('POST', 'claim')
+  }
+
+  /** 单机模式大厅：三间房的本房间榜 + 总榜 + 今日榜（公开，不用票据）。 */
+  lobby() {
+    return this.raw<Lobby>('GET', 'lobby')
   }
 
   /**

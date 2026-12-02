@@ -3,11 +3,15 @@
 # 2. 新建 /etc/kddb-bot.env，写入：
 #      KDDB_API_BASE=https://<worker>.workers.dev/v3/api/
 #      KDDB_BOT_KEY=<部署时现生成的随机串>
+#      KDDB_ROOMS=lobby-easy,lobby-normal,lobby-tough
+#    （只跑一间房时写 KDDB_ROOM=<房间> 代替 KDDB_ROOMS；不写默认三间房都跑）
 # 3. 执行：sudo systemctl daemon-reload && sudo systemctl enable --now guest-bot
 # 4. 开关机器人：sudo systemctl start guest-bot / sudo systemctl stop guest-bot
+# 注意：v2 的驱动改成三房间、随机 0–10 秒调一次、一次一格；部署 v2 后要重装这个
+# 服务（旧的单房间、每 8 秒挖 2 格的驱动不要再跑）。
 
 [Unit]
-Description=矿洞夺宝游客模式机器人驱动
+Description=矿洞夺宝单机模式机器人驱动
 After=network-online.target
 
 [Service]

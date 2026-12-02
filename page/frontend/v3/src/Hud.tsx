@@ -78,7 +78,7 @@ export function useCooling() {
 }
 
 /** 上面一条：我的奖励和领取（机会、冷却和盾牌在工具条上，Toolbar.tsx）。 */
-export function TopBar({ onRules }: { onRules: () => void }) {
+export function TopBar({ onRules, onLobby }: { onRules: () => void; onLobby?: () => void }) {
   const me = useAtomValue(meAtom)
   const hongbao = useAtomValue(hongbaoAtom)
   const guest = useAtomValue(guestAtom)
@@ -86,7 +86,7 @@ export function TopBar({ onRules }: { onRules: () => void }) {
   const settled = useAtomValue(settledAtom)
   const blocked = useAtomValue(blockedAtom)
   const [confirming, setConfirming] = useState(false)
-  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
+  const unit = guest ? 'MC' : hongbao?.unit ?? 'LDC'
   const claimed = me?.status === 'claimed'
   // 手里没有分：领了也是 0，按钮不能点（末影箱里的也算）
   const empty = !!me && !claimed && totalOf(me) <= 0
@@ -108,14 +108,14 @@ export function TopBar({ onRules }: { onRules: () => void }) {
       </strong>
     </div>
     <div className="claim">
-      {guest ? <span className="claim-done">游客模式</span>
-        : settled ? <span className="claim-done">领取完成</span>
-          : <button type="button" className="claim-button" disabled={claiming === 'working' || empty} aria-expanded={asks ? confirming : undefined}
-            onClick={() => asks ? setConfirming(true) : void claim()}>
-            {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? '重新提交' : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
-          </button>}
+      {settled ? <span className="claim-done">领取完成</span>
+        : <button type="button" className="claim-button" disabled={claiming === 'working' || empty} aria-expanded={asks ? confirming : undefined}
+          onClick={() => asks ? setConfirming(true) : void claim()}>
+          {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? '重新提交' : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
+        </button>}
     </div>
     <SoundButton />
+    {onLobby ? <button type="button" className="lobby-button" onClick={onLobby}>大厅</button> : null}
     <button type="button" className="rules-button" onClick={onRules} aria-label="怎么玩">?</button>
     {confirming ? <ClaimConfirm points={totalOf(me)} chest={chest} unit={unit}
       onCancel={() => setConfirming(false)} onConfirm={() => {
@@ -185,7 +185,7 @@ export function BottomBar() {
   const setSummary = useSetAtom(summaryOpenAtom)
   const jpTarget = useAtomValue(jpTargetAtom)
   if (!game) return null
-  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
+  const unit = guest ? 'MC' : hongbao?.unit ?? 'LDC'
   const status = eyeStatus(game.cards, game.rules.eyeEvery)
   // 开着好几个特殊区块时，说 JP 指着的那个（离你最近的）
   const pointed = status.kind === 'special' ? game.cards.find(card => card.id === jpTarget && openSpecial(card)) : undefined
@@ -244,7 +244,7 @@ export function Rules({ onClose, onPractice }: { onClose: () => void; onPractice
   const game = useAtomValue(gameAtom)
   const hongbao = useAtomValue(hongbaoAtom)
   const guest = useAtomValue(guestAtom)
-  const unit = guest ? '分' : hongbao?.unit ?? 'LDC'
+  const unit = guest ? 'MC' : hongbao?.unit ?? 'LDC'
   const rules = game?.rules
   return <div className="rules-backdrop" onClick={onClose}>
     <section className="rules" role="dialog" aria-modal="true" aria-label="怎么玩" onClick={event => event.stopPropagation()}>
@@ -253,8 +253,11 @@ export function Rules({ onClose, onPractice }: { onClose: () => void; onPractice
       <h2>怎么玩</h2>
       <ul>
         <li>矿洞卡铺成一张地图，大家一起挖。放大到一张卡上才能挖。</li>
-        <li>挖到的奖励先是待领取，点「见好就收」才算领到；镐子和附魔镐都用完、奖池分完时，会自动领取。</li>
-        <li><b>截止前要领取</b>：截止前 2 分钟停止挖掘，开着网页的人自动领取，没领的作废。</li>
+        {guest
+          ? <><li>挖到的奖励先是待领取，点「见好就收」结算成 MC 积分记进累计；镐子和附魔镐都用完、奖池分完时，会自动结算。累计 MC 只用来排总榜和今日榜。</li>
+            <li><b>单机模式没有截止时间</b>：没有积分可得的卡会关闭作废，挖末影珍珠长新卡。</li></>
+          : <><li>挖到的奖励先是待领取，点「见好就收」才算领到；镐子和附魔镐都用完、奖池分完时，会自动领取。</li>
+            <li><b>截止前要领取</b>：截止前 2 分钟停止挖掘，开着网页的人自动领取，没领的作废。</li></>}
         <li>末影珍珠会在这张卡旁边长出一张新卡；旧卡挖完以前一直能挖。</li>
       </ul>
       {rules ? <dl className="rule-items">

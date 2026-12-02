@@ -1,4 +1,4 @@
-# 矿洞夺宝 · 游客模式部署指南
+# 矿洞夺宝 · 单机模式部署指南
 
 本部署形态采用 **GitHub Pages 前端（`https://ymyh233.me/kddb/`）+ Cloudflare Worker 默认 `workers.dev` 后端**，零 DNS 改动，不涉及红包站结算。
 
@@ -54,7 +54,9 @@ KDDB_API_BASE=https://<上一步的 workers.dev 地址>/v3/api/ npm run build:pa
    ```ini
    KDDB_API_BASE=https://<上一步的 workers.dev 地址>/v3/api/
    KDDB_BOT_KEY=<第 1 步现生成的 BOT_KEY>
+   KDDB_ROOMS=lobby-easy,lobby-normal,lobby-tough
    ```
+   （只跑一间房时写 `KDDB_ROOM=<房间>` 代替 `KDDB_ROOMS`；驱动随机 0–10 秒调一次、一次一格。）
 3. 重载并启动服务：
    ```bash
    sudo systemctl daemon-reload
@@ -68,12 +70,13 @@ KDDB_API_BASE=https://<上一步的 workers.dev 地址>/v3/api/ npm run build:pa
 
 ## 4. 上线验证
 
-1. 打开 `https://ymyh233.me/kddb/`。
-2. 输入昵称进入大厅，确认顶栏显示「游客模式」、底栏显示源码链接 `源码：LeUKi/kddb`。
-3. 挖几格，等待约 8 秒确认机器人会在有人活跃时自动挖格。
-4. 点底栏「收益」，确认分数以整数「分」显示，且「全场得分最多」排行榜里出现「机器人 N」。
+1. 打开 `https://ymyh233.me/kddb/`，先到大厅（三栏：我的状态 / 难度选择 / 排行榜+战报）。
+2. 选一个难度进入对应房间，确认顶栏有「见好就收」和「大厅」按钮、底栏显示源码链接 `源码：LeUKi/kddb`。
+3. 挖几格，确认机器人会在有人活跃时自动挖格（随机 0–10 秒一次，一次一格；本房间榜里出现固定名字的人机和随机英文名的野人机）。
+4. 点顶栏「见好就收」，确认结算成 MC 积分（收益卡显示这次结算的 MC 数，大厅“我的累计 MC”涨了）；再点一次不重复记。
+5. 点底栏「收益」，确认分数以整数「MC」显示；大厅总榜看累计 MC、今日榜只计真人。
 
 ## 5. 注意事项
 
-- **不要**往 `guest` 环境设置 `CLAIM_KEY`：游客模式不结算、不签凭证，用不上这把私钥。
+- **不要**往 `guest` 环境设置 `CLAIM_KEY`：单机模式结算发的是 MC 积分、不签凭证、不走红包结算，用不上这把私钥。
 - 以后如果想迁到自定义域名（形态 B，如 `kddb.ymyh233.me`）：把 `game/wrangler.jsonc` 里 `env.guest.vars.PAGE_ORIGIN` 改成新域名，前端改回同源 `/v3/api/` 即可；页面里也可以通过提前设置 `window.__API_BASE__` 临时覆盖后端接口地址。

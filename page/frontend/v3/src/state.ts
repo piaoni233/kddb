@@ -8,7 +8,7 @@ import type { Merge } from './live'
 import { mergeCard, mergeLive, mergeState } from './live'
 import type { Held, Slot } from './items'
 import { isLastDig, leftoversOf, outOfPicks } from './items'
-import type { DigResult, Kind, Live, LiveStep, Me, PublicGame, Shape, State } from './types'
+import type { DigResult, Kind, Live, LiveStep, Lobby, Me, PublicGame, Shape, State } from './types'
 import { setMoneyStep } from './types'
 import { money } from './types'
 
@@ -19,10 +19,14 @@ if (typeof (globalThis as unknown as Record<string, unknown>).hb === 'undefined'
 export const store = createStore()
 
 /** out：不在领取范围（挖到的领不了，不让进） */
-export type Phase = 'starting' | 'login' | 'guest-name' | 'error' | 'ready' | 'out'
+export type Phase = 'starting' | 'login' | 'guest-name' | 'lobby' | 'error' | 'ready' | 'out'
 export const phaseAtom = atom<Phase>('starting')
 export const guestAtom = atom(false)
 export const guestNameAtom = atom<string | null>(null)
+/** 单机模式大厅的数据（三榜），进站先到大厅 */
+export const lobbyAtom = atom<Lobby | null>(null)
+/** 上次进的单机模式房间（大厅里高亮、起名字后直接进这一间） */
+export const guestRoomAtom = atom('lobby-normal')
 export const problemAtom = atom('')
 export const gameAtom = atom<PublicGame | null>(null)
 /** 只看规则里的几样（工具条用）：gameAtom 每次推送都换，订阅它的组件每挖一格都要重画 */
@@ -154,23 +158,10 @@ function acceptMe(me: Awaited<ReturnType<typeof hb.me>>) {
 const GUEST_NAME_KEY = 'kddb:guest:name'
 const GUEST_ID_KEY = 'kddb:guest:id'
 
-async function readyHb() {
-  if (typeof (globalThis as unknown as Record<string, unknown>).hb === 'undefined' || typeof hb.ready !== 'function') return null
-  try {
-    return await Promise.race([
-      hb.ready(),
-      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('hb timeout')), 3000)),
-    ])
-  } catch {
-    return null
-  }
-}
-
-export async function startGuest(name?: string) {
-  let savedName: string | null = null
+/** 单机模式的游客身份（存在本机，累计 MC 按它认人）：没有就现造一个。 */
+function guestIdOf() {
   let guestId: string | null = null
   try {
-    savedName = localStorage.getItem(GUEST_NAME_KEY)
     guestId = localStorage.getItem(GUEST_ID_KEY)
   } catch {
     // 读不到也照样用随机 id
@@ -183,8 +174,59 @@ export async function startGuest(name?: string) {
       // 存不下也继续
     }
   }
+  return guestId
+}
+
+/** 大厅数据（不用票据）：读一次放进 lobbyAtom，大厅和回大厅都用它。 */
+export async function fetchLobby() {
+  const api = new GameApi('lobby-normal')
+  const lobby = await api.lobby()
+  store.set(lobbyAtom, lobby)
+  return lobby
+}
+
+/** 进站先到大厅：读大厅数据，失败了才报错（不直接跳进房间）。 */
+export async function startLobby() {
+  store.set(phaseAtom, 'starting')
+  try {
+    await fetchLobby()
+    store.set(phaseAtom, 'lobby')
+  } catch (error) {
+    setProblem(error)
+  }
+}
+
+/** 大厅里选了难度、还没起名：先记下要进的房间，去起名字页。 */
+export function goGuestName(room: string) {
+  store.set(guestRoomAtom, room)
+  store.set(phaseAtom, 'guest-name')
+}
+
+/** 从房间回大厅：断开实时连接、清掉这一局，重新读大厅。 */
+export async function leaveToLobby() {
+  stop()
+  store.set(gameAtom, null)
+  store.set(meAtom, null)
+  store.set(settledAtom, null)
+  store.set(claimingAtom, 'idle')
+  store.set(summaryOpenAtom, null)
+  endShown = false
+  autoClaimed = false
+  await startLobby()
+}
+
+export async function startGuest(name?: string, room?: string) {
+  let savedName: string | null = null
+  try {
+    savedName = localStorage.getItem(GUEST_NAME_KEY)
+  } catch {
+    // 读不到也照样用随机 id
+  }
+  const guestId = guestIdOf()
+  const chosenRoom = room ?? store.get(guestRoomAtom)
   const chosen = (name ?? savedName ?? '').trim()
   if (!chosen) {
+    store.set(guestRoomAtom, chosenRoom)
     store.set(phaseAtom, 'guest-name')
     return
   }
@@ -197,9 +239,10 @@ export async function startGuest(name?: string) {
   }
   store.set(guestAtom, true)
   store.set(guestNameAtom, chosen)
+  store.set(guestRoomAtom, chosenRoom)
   setMoneyStep('1')
   try {
-    api = new GameApi('lobby')
+    api = new GameApi(chosenRoom)
     const state = await api.helloGuest(chosen, guestId)
     store.set(uidAtom, api.uid)
     ahead.clear()
@@ -224,12 +267,24 @@ export async function startGuest(name?: string) {
   }
 }
 
+async function readyHb() {
+  if (typeof (globalThis as unknown as Record<string, unknown>).hb === 'undefined' || typeof hb.ready !== 'function') return null
+  try {
+    return await Promise.race([
+      hb.ready(),
+      new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('hb timeout')), 3000)),
+    ])
+  } catch {
+    return null
+  }
+}
+
 export async function start() {
   store.set(phaseAtom, 'starting')
   try {
     const ready = await readyHb()
     if (!ready) {
-      await startGuest()
+      await startLobby()
       return
     }
     const { hongbao, viewer } = ready
@@ -429,15 +484,10 @@ function drainedMe() {
   }, () => {})
 }
 
-/** 奖池分完：手里有分的自动领；没有分的只说游戏结束了，不领（领了也是 0）。 */
+/** 奖池分完：手里有分的自动领（单机模式是结算成累计 MC）；没有分的只说游戏结束了，不领（领了也是 0）。 */
 function gameOver() {
   const me = store.get(meAtom)
   if (!me || me.status !== 'playing') return
-  if (store.get(guestAtom)) {
-    store.set(blockedAtom, '奖池已经分完，游戏结束了')
-    if (me.digs > 0) showEnd()
-    return
-  }
   if (totalOf(me) > 0) {
     store.set(blockedAtom, '奖池已经分完，游戏结束了，请领取')
     void claim(true)
@@ -517,7 +567,7 @@ export async function dig(cardId: number, index: number, sure = false) {
       play('eye', { delay: 250 })
       play('portal', { delay: landMs('eye') })
     }
-    if (answer.claimNow && !store.get(guestAtom)) window.setTimeout(() => void claim(true), 1200)
+    if (answer.claimNow) window.setTimeout(() => void claim(true), 1200)
     // 机会用完、手里没有分：这一局对他结束了
     else if (outOfPicks(answer.me) && totalOf(answer.me) <= 0) window.setTimeout(showEnd, 1200)
   } catch (error) {
@@ -601,7 +651,7 @@ export async function applyItem(item: string, body: { cardId?: number; index?: n
     else if (answer.text && !answer.updates?.length && item !== 'spyglass' && item !== 'map' && item !== 'ender') toast(answer.text, 'good')
     // 最后再改奖池还剩多少（附魔镐每格的推送里是那一格当时的数）
     setLeft(answer.left)
-    if (answer.claimNow && !store.get(guestAtom)) window.setTimeout(() => void claim(true), 1200)
+    if (answer.claimNow) window.setTimeout(() => void claim(true), 1200)
     else if (digs && outOfPicks(answer.me) && totalOf(answer.me) <= 0) window.setTimeout(showEnd, 1200)
     return true
   } catch (error) {
@@ -639,10 +689,39 @@ export async function creeperBoom() {
 /**
  * 领取：游戏站签凭证，网页交给判定器（hb.submit）。交不上就填进指令框，
  * 他自己点提交。auto 是机会用完、预算分完、快截止时自动领的。
+ * 单机模式：没有红包，结算成 MC 积分记进累计（不签凭证、不走 hb.submit），
+ * 收益卡里显示这次结算了多少 MC。
  */
 export async function claim(auto = false) {
   if (store.get(guestAtom)) {
-    toast('游客模式不结算，分数只记在排行榜上')
+    if (!api || store.get(claimingAtom) === 'working' || store.get(settledAtom)) return
+    const me = store.get(meAtom)
+    // 手里没有分不领：记了也是 0
+    if (me && me.status === 'playing' && totalOf(me) <= 0) {
+      if (!auto) toast('手里还没有 MC，不用结算')
+      return
+    }
+    if (auto) {
+      if (autoClaimed) return
+      autoClaimed = true
+    }
+    store.set(claimingAtom, 'working')
+    try {
+      const answer = await api.claim()
+      setMe(answer.me)
+      if (!answer.ok) {
+        toast(answer.message, 'bad')
+        store.set(claimingAtom, 'idle')
+        return
+      }
+      store.set(settledAtom, { amount: String(answer.points), unit: 'MC' })
+      store.set(claimingAtom, 'done')
+      play('claim')
+      showEnd()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '没结算成，再试一次', 'bad')
+      store.set(claimingAtom, 'idle')
+    }
     return
   }
   if (!api || store.get(claimingAtom) === 'working' || store.get(settledAtom)) return
@@ -662,6 +741,12 @@ export async function claim(auto = false) {
     setMe(answer.me)
     if (!answer.ok) {
       toast(answer.message, 'bad')
+      store.set(claimingAtom, 'idle')
+      return
+    }
+    if (!('voucher' in answer)) {
+      // 单机模式走了上面的分支，这里不应该到
+      toast('没领成，再点一次「领取」', 'bad')
       store.set(claimingAtom, 'idle')
       return
     }

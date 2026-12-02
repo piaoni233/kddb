@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { RAIL_OPTIONS, railsOf } from "../shared/layouts.mjs";
 import {
-  amountOf, budgetLeft, claim, createGame, creeperBlast, crystalPercent, dig, digBlocked, formatPoints,
-  averageUnits, coolingOf, MIN_INTERVAL_MS, newCard, newEndCard, newPlayer, placeFor, POOL_TARGET, privatePlayer, publicCard, publicGame,
+  amountOf, budgetLeft, claim, createGame, creeperBlast, crystalPercent, destroyDepletedCards, dig, digBlocked, formatPoints,
+  averageUnits, coolingOf, MIN_INTERVAL_MS, newCard, newEndCard, newPlayer, placeFor, POOL_TARGET, positiveCellsLeft, privatePlayer, publicCard, publicGame,
   publicTorches, randomOf, rewardFor, rulesOf, SHIELD_CAP, shieldsOf, summaryOf, tableChoicesOf, topWith, useItem, usePick, WRAP_UP_MS,
   drainIdle, idleNextAt, IDLE_MS, IDLE_EVERY_MS, noiseNow, wardenChance, NOISE_DECAY_MS, LOOT_WORDS,
 } from "../shared/rules.mjs";
@@ -1752,3 +1752,52 @@ describe("开图有奖、附魔台多几个地方（rules.loot，docs/V3_ITEMS.m
   });
 });
 
+
+describe("地图销毁（单机模式 v2，DESIGN-V2.md 定稿）", () => {
+  it("正分值格子剩 0 才销毁：只剩 TNT/水晶/空格销毁，只剩末影之眼不销毁", () => {
+    const g = game({ seed: "destroy-a" });
+    const card = stack(g, 1, { 0: "tnt", 1: "crystal", 2: "eye" });
+    // 其余格子都是绿宝石：正分值 = 22 绿宝石 + 1 眼
+    assert.equal(positiveCellsLeft(card), 23);
+    // 绿宝石都挖完，只剩眼：不销毁
+    card.deck.forEach((kind, index) => {
+      if (kind === "emerald") card.opened[index] = { uid: 1, name: "a", at: T0 };
+    });
+    assert.equal(positiveCellsLeft(card), 1);
+    assert.deepEqual(destroyDepletedCards(g), []);
+    assert.equal(card.destroyed, undefined);
+    // 眼也挖完：销毁，finished 置真，剩余格子作废
+    card.opened[2] = { uid: 1, name: "a", at: T0 };
+    assert.equal(positiveCellsLeft(card), 0);
+    assert.deepEqual(destroyDepletedCards(g), [1]);
+    assert.equal(card.destroyed, true);
+    assert.equal(card.finished, true);
+    // 再跑一次不重复销毁
+    assert.deepEqual(destroyDepletedCards(g), []);
+  });
+
+  it("全是 TNT/水晶的卡直接销毁；远古残骸、箱子矿车不算正分值，只剩它们也销毁", () => {
+    const g = game({ seed: "destroy-b" });
+    const card = g.cards[1];
+    card.deck = card.deck.map((_, index) => (index % 2 === 0 ? "tnt" : "crystal"));
+    assert.equal(positiveCellsLeft(card), 0);
+    assert.deepEqual(destroyDepletedCards(g), [1]);
+    const g2 = game({ seed: "destroy-c" });
+    const card2 = stack(g2, 1, { 0: "debris", 1: "minecart" });
+    // stack 把其余格子换成绿宝石，先把绿宝石挖完
+    card2.deck.forEach((kind, index) => {
+      if (kind === "emerald") card2.opened[index] = { uid: 1, name: "a", at: T0 };
+    });
+    assert.equal(positiveCellsLeft(card2), 0);
+    assert.deepEqual(destroyDepletedCards(g2), [1]);
+  });
+
+  it("已结束/已关闭的卡不重复处理", () => {
+    const g = game({ seed: "destroy-d" });
+    const card = g.cards[1];
+    card.deck = card.deck.map(() => "tnt");
+    card.finished = true;
+    assert.deepEqual(destroyDepletedCards(g), []);
+    assert.equal(card.destroyed, undefined);
+  });
+});

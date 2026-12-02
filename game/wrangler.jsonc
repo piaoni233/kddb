@@ -71,7 +71,7 @@
         "BOT_KEY": "local-bots"
       }
     },
-    // 游客模式：wrangler deploy --env guest。大厅 lobby，GitHub Pages 前端 + workers.dev 后端。
+    // 单机模式：wrangler deploy --env guest。大厅 lobby，GitHub Pages 前端 + workers.dev 后端。
     "guest": {
       "name": "kddb-guest",
       "workers_dev": true,

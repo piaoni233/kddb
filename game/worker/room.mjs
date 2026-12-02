@@ -5,10 +5,11 @@
 // storage 那几个方法，测试里用一个 Map 顶替。
 
 import {
-  amountOf, claim, createGame, creeperBlast, dig, digBlocked, drainIdle, IDLE_EVERY_MS, idleDelayOf, idleNextAt,
-  newPlayer, privatePlayer, publicCard, publicGame, publicNoise, publicTorches, rulesOf, summaryOf, topWith, totalOf, useItem,
+  amountOf, canDig, claim, coolingOf, createGame, creeperBlast, destroyDepletedCards, dig, digBlocked, drainIdle, FEED_LIMIT, IDLE_EVERY_MS, idleDelayOf, idleNextAt,
+  newPlayer, picksOf, privatePlayer, publicCard, publicGame, publicNoise, publicTorches, rulesOf, summaryOf, tableChoicesOf, topWith, totalOf, useItem,
 } from "../shared/rules.mjs";
-import { BOT_BASE, BOT_COUNT, pickCell } from "./bots.mjs";
+import { BOT_BASE, BOT_COUNT, BOT_BEHAVIOR, botNameOf, botTarget, botUidOf, isBotUid, pickCell, WILD_BATCH_SIZE, wildNames, wildUidOf } from "./bots.mjs";
+import { dayOf, isGuestUid } from "./guest.mjs";
 
 /**
  * @typedef {{
@@ -73,6 +74,12 @@ export class MineRoom {
   recent = [];
   /** 下一个挖的机器人（Stage 压测） */
   botNext = 0;
+  /** 累计积分（`bank:<uid>`）的内存缓存：第一次要时读一遍存储，之后只改内存里的这一份。 */
+  /** @type {Map<string, { uid: number, name: string, banked: number, days: Record<string, number> }>} */
+  bankCache = new Map();
+  /** 野人机批次（存储键 `wild`）的内存缓存：undefined 是还没读过。 */
+  /** @type {{ batch: number, slots: { uid: number, name: string, slot: number, left: boolean }[] }|null|undefined} */
+  wildStateCache = undefined;
   /**
    * 不领的人（docs/V3_ITEMS.md §9）：手上有分的人记一个 hold:<uid>（只在开始、不再有分时写），闹钟
    * 按它找人；holders 是内存里的那一份（null 是还没读），holdNext 是每人下一次该炸的时刻（算过的才有，
@@ -342,6 +349,8 @@ export class MineRoom {
     await this.settle(info, game, player, now);
     const out = dig(game, player, { cardId: at.cardId, index: at.index, now });
     if (!out.ok) return refused(out.message);
+    // 地图销毁（v2）：这一挖以后没积分可得的卡作废（destroyed，不复用 closed）
+    const destroyed = destroyDepletedCards(game);
     const { cards, ...meta } = game;
     /** @type {Record<string, unknown>} */
     const entries = {
@@ -351,6 +360,7 @@ export class MineRoom {
       [`log:${String(game.seq).padStart(9, "0")}`]: { uid, cardId: at.cardId, index: at.index, at: now },
     };
     if (out.newCard) entries[`card:${out.newCard.id}`] = out.newCard;
+    for (const cardId of destroyed) entries[`card:${cardId}`] = cards[cardId];
     await this.save(game, player, entries, now);
     const { broadcast, cell } = this.publish(game, player, out, { left: game.pool - game.used, over: game.over, stats: { ...game.stats } });
     // 挖的人直接拿到这次的变化（update），不等推送
@@ -457,8 +467,9 @@ export class MineRoom {
         pushes.push([{ type: "card", card: shown, left: game.pool - game.used, over: game.over }, null]);
       }
     }
+    // 地图销毁（v2）：附魔镐也可能把一张卡挖空，同样检查
+    for (const cardId of destroyDepletedCards(game)) entries[`card:${cardId}`] = cards[cardId];
     await this.save(game, player, entries, now);
-    // left：末影箱毁掉的、中毒扣的回到奖池，没有推送，网页从这里改奖池还剩多少
     return { answer: { ...answer, left: game.pool - game.used, me: this.me(info, game, player, now), blocked: this.blocked(info, game, player, now) }, pushes };
   }
 
@@ -481,30 +492,277 @@ export class MineRoom {
     return { ok: true, lost: out.lost, text: out.text, left: game.pool - game.used, me: this.me(info, game, player, now), blocked: this.blocked(info, game, player, now) };
   }
 
+  /** 所有玩家（存储里的 + 内存里刚建还没存的），按 uid 合并。 */
+  async allPlayers() {
+    const stored = await this.storage.list({ prefix: "player:" });
+    /** @type {Map<number, Player>} */
+    const merged = new Map();
+    for (const value of stored.values()) {
+      const player = /** @type {Player} */ (value);
+      merged.set(player.uid, player);
+    }
+    for (const [uid, player] of this.players) merged.set(uid, player);
+    return merged;
+  }
+
+  /** 野人机当前批次（没有就是 null）。 */
+  async wildState() {
+    if (this.wildStateCache !== undefined) return this.wildStateCache;
+    const state = /** @type {{ batch: number, slots: { uid: number, name: string, slot: number, left: boolean }[] }|undefined} */ (await this.storage.get("wild")) ?? null;
+    this.wildStateCache = state;
+    return state;
+  }
+
+  /** 刷下一批野人机：批次号 +1，随机英文名、新的不持久 uid，存下来。 */
+  async spawnWildBatch(random = Math.random) {
+    const prev = await this.wildState();
+    const batch = (prev?.batch ?? 0) + 1;
+    const names = wildNames(WILD_BATCH_SIZE, random);
+    const state = { batch, slots: names.map((name, slot) => ({ uid: wildUidOf(batch, slot), name, slot, left: false })) };
+    this.wildStateCache = state;
+    await this.storage.put({ wild: state });
+    return state;
+  }
+
+  /** 野人机离场：在批次里标 left，存下来。 */
+  async markWildLeft(/** @type {number} */ uid) {
+    const state = await this.wildState();
+    if (!state) return;
+    const slot = state.slots.find((each) => each.uid === uid);
+    if (!slot || slot.left) return;
+    slot.left = true;
+    await this.storage.put({ wild: state });
+  }
+
   /**
-   * Stage 压测（bots.mjs）：机器人挖 count 格，每格挑没挖完的卡上随便一格，轮着换机器人
-   * （机会用完、间隔没到的换下一个）。挖不动了（结束、快截止、都挖完）就停。
-   * @returns {Promise<{ pushes: [Record<string, unknown>, CellMessage][], dug: number, cards: number, seq: number, over: boolean }>}
+   * 人机离场：能挖的都没了（镐子机会、附魔镐、附魔台都没了）就结算离场。固定人机
+   * 结算进累计（bank=true）；野人机只留当局榜上的最终分，不进累计。
    */
-  async botDigs(/** @type {Info} */ info, /** @type {number} */ count, /** @type {number} */ now, random = Math.random) {
-    const game = await this.gameFor(info);
-    /** @type {[Record<string, unknown>, CellMessage][]} */
-    const pushes = [];
-    for (let i = 0; i < count && !game.over; i++) {
-      const at = pickCell(game, random);
-      if (!at) break;
-      let dug = false;
-      for (let tries = 0; tries < 20 && !dug; tries++) {
-        const k = this.botNext++ % BOT_COUNT;
-        const { broadcast, cell } = await this.dig(info, BOT_BASE + k, `机器人 ${k + 1}`, at, now);
-        if (broadcast && cell) {
-          pushes.push([broadcast, cell]);
-          dug = true;
+  async maybeLeaveBot(/** @type {Game} */ game, /** @type {{ kind: "named"|"wild", uid: number, player: Player }} */ bot, /** @type {number} */ now) {
+    const player = bot.player;
+    if (player.status === "claimed" || canDig(player)) return false;
+    await this.settlePlayer(game, player, now, { bank: bot.kind === "named" });
+    if (bot.kind === "wild") await this.markWildLeft(bot.uid);
+    return true;
+  }
+
+  /**
+   * 人机这一挖挑哪格：先看自己用道具看到的提示（peeks，只有自己看得见），按情报
+   * 执行率（§4.2：轻松 60% / 标准 80% / 刺激 95%）决定跟不跟提示；不跟就走
+   * pickCell 的难度策略。提示里优先值钱的格子。
+   */
+  pickBotCell(/** @type {Game} */ game, /** @type {Player} */ player, random = Math.random) {
+    const difficulty = game.rules.difficulty;
+    const behavior = BOT_BEHAVIOR[/** @type {keyof typeof BOT_BEHAVIOR} */ (difficulty)] ?? BOT_BEHAVIOR.normal;
+    if (random() < behavior.intel) {
+      const rank = (/** @type {string} */ kind) => ({ diamond: 5, debris: 5, apple: 4, pearl: 4, eye: 3, emerald: 2 }[kind] ?? 1);
+      const peeks = player.peeks
+        .filter((peek) => {
+          const card = game.cards[peek.cardId];
+          return card && !card.finished && !card.destroyed && !card.closed && card.opened[peek.index] === null;
+        })
+        .sort((a, b) => rank(b.kind) - rank(a.kind));
+      if (peeks.length > 0) return { cardId: peeks[0].cardId, index: peeks[0].index };
+    }
+    return pickCell(game, random, difficulty);
+  }
+
+  /**
+   * 人机用道具：和真人走同一条原版 useItem 路径（room.use），道具栏、种类、效果、
+   * 获得方式全按原版；难度只影响“用不用”的频率（§4.2 的 useItem），不另起机制。
+   * 一次最多用一件（望远镜/藏宝图先用，好给下一挖留提示）。附魔镐是挖格的动作，
+   * 不在这里用（botAct 里按机会情况用）。返回 "used"、"dug"（附魔镐挖了格，不应到这里）
+   * 或 null（没用成/没得用）。
+   * @returns {Promise<"used"|null>}
+   */
+  async botUseItem(/** @type {Info} */ info, /** @type {{ uid: number, name: string, player: Player }} */ bot, /** @type {Game} */ game, /** @type {number} */ now, random = Math.random) {
+    const player = bot.player;
+    const bag = player.items;
+    if (!bag) return null;
+    const use = async (/** @type {string} */ item, /** @type {Record<string, unknown>} */ extra = {}) => {
+      const { answer } = await this.use(info, bot.uid, bot.name, { item, ...extra }, now);
+      return answer.ok ? "used" : null;
+    };
+    if ((bag.map ?? 0) > 0) return use("map");
+    if ((player.spyglasses ?? 0) > 0) {
+      const at = pickCell(game, random, game.rules.difficulty);
+      if (at) return use("spyglass", { cardId: at.cardId, index: at.index });
+    }
+    if ((bag.table ?? 0) > 0) {
+      const choices = tableChoicesOf(game, player);
+      if (choices.length > 0) return use("table", { choice: choices[Math.floor(random() * choices.length)] });
+    }
+    if ((bag.key ?? 0) > 0) {
+      for (const card of Object.values(game.cards)) {
+        if (!card.vaults) continue;
+        for (const [index, left] of Object.entries(card.vaults)) {
+          if (left > 0 && !(player.vaultsOpened ?? []).includes(`${card.id}:${index}`))
+            return use("key", { cardId: card.id, index: Number(index) });
         }
       }
-      if (!dug) break;
     }
-    return { pushes, dug: pushes.length, cards: Object.keys(game.cards).length, seq: game.seq, over: game.over };
+    if ((bag.torch ?? 0) > 0) {
+      const open = Object.values(game.cards).filter((card) => !card.finished && !card.destroyed && !card.closed);
+      if (open.length > 0) {
+        const card = open[Math.floor(random() * open.length)];
+        const dug = card.opened.flatMap((cell, index) => (cell !== null && !cell.burn ? [index] : []));
+        if (dug.length > 0) return use("torch", { cardId: card.id, index: dug[Math.floor(random() * dug.length)] });
+      }
+    }
+    if ((bag.potion ?? 0) > 0) return use("potion");
+    if ((bag.ender ?? 0) > 0 && player.points > 0) return use("ender");
+    return null;
+  }
+
+  /**
+   * 一个人机的一次行动（驱动一次调一格的单位）：先按使用率试一件道具（原版路径），
+   * 再挖一格；镐子机会用完了就用附魔镐（原版路径），都没了就离场结算。
+   * 和真人一样受每秒一次的限制：间隔没到就什么都不干（不绕过 cooling）。
+   * @returns {Promise<{ dug: boolean, left: boolean, pushes: [Record<string, unknown>, CellMessage|null][] }>}
+   */
+  async botAct(/** @type {Info} */ info, /** @type {{ kind: "named"|"wild", uid: number, name: string, player: Player }} */ bot, /** @type {Game} */ game, /** @type {number} */ now, random = Math.random) {
+    const player = bot.player;
+    if (player.status === "claimed") return { dug: false, left: true, pushes: [] };
+    /** @type {[Record<string, unknown>, CellMessage|null][]} */
+    const pushes = [];
+    const behavior = BOT_BEHAVIOR[/** @type {keyof typeof BOT_BEHAVIOR} */ (game.rules.difficulty)] ?? BOT_BEHAVIOR.normal;
+    if (random() < behavior.useItem) await this.botUseItem(info, bot, game, now, random);
+    // 间隔没到：等下一轮，不硬挖
+    if (coolingOf(game, player, now) > 0) return { dug: false, left: false, pushes };
+    if (player.chances > 0) {
+      const at = this.pickBotCell(game, player, random);
+      if (!at) return { dug: false, left: false, pushes };
+      const { broadcast, cell } = await this.dig(info, bot.uid, bot.name, at, now);
+      if (!broadcast || !cell) return { dug: false, left: false, pushes };
+      pushes.push([broadcast, cell]);
+    } else if (picksOf(player) > 0) {
+      // 只剩附魔镐：形状随机挑一个有的，中心随机挑一格（原版 useItem 路径）
+      const shapes = /** @type {("h"|"v"|"x")[]} */ (["h", "v", "x"].filter((shape) => (player.items?.pick[/** @type {"h"|"v"|"x"} */ (shape)] ?? 0) > 0));
+      if (shapes.length === 0) return { dug: false, left: false, pushes };
+      const shape = shapes[Math.floor(random() * shapes.length)];
+      const at = pickCell(game, random, game.rules.difficulty);
+      if (!at) return { dug: false, left: false, pushes };
+      const { pushes: used } = await this.use(info, bot.uid, bot.name, { item: `pick-${shape}`, cardId: at.cardId, index: at.index }, now);
+      if (used.length === 0) return { dug: false, left: false, pushes };
+      pushes.push(...used);
+    } else if ((player.items?.table ?? 0) > 0) {
+      // 只剩附魔台：换一把附魔镐，下一次行动再用它挖
+      const choices = tableChoicesOf(game, player);
+      if (choices.length > 0)
+        await this.use(info, bot.uid, bot.name, { item: "table", choice: choices[Math.floor(random() * choices.length)] }, now);
+      return { dug: false, left: false, pushes };
+    } else {
+      await this.maybeLeaveBot(game, bot, now);
+      return { dug: false, left: true, pushes };
+    }
+    const left = await this.maybeLeaveBot(game, bot, now);
+    return { dug: true, left, pushes };
+  }
+
+  /**
+   * 单机模式的人机挖 count 次（驱动随机 0–10 秒调一次，一次一格；也可以指定某几个
+   * 固定人机）。每人机一次行动走 botAct：同规则算分、同 1 秒间隔、同原版道具路径；
+   * 稿子用完离场结算（固定人机进累计，野人机只留当局榜）。非单机房间照旧走 Stage
+   * 压测的“机器人 N”轮换。
+   * @returns {Promise<{ pushes: [Record<string, unknown>, CellMessage|null][], dug: number, cards: number, seq: number, over: boolean, actors: { uid: number, name: string, kind: string, left: boolean, points: number }[] }>}
+   */
+  async botDigs(/** @type {Info} */ info, /** @type {number} */ count, /** @type {number} */ now, random = Math.random, { bots: only = null } = {}) {
+    const game = await this.gameFor(info);
+    /** @type {[Record<string, unknown>, CellMessage|null][]} */
+    const pushes = [];
+    /** @type {{ uid: number, name: string, kind: string, left: boolean, points: number }[]} */
+    const actors = [];
+    if (!info.guest) {
+      // Stage 压测：机器人挖 count 格，每格挑没挖完的卡上随便一格，轮着换机器人
+      // （机会用完、间隔没到的换下一个）。挖不动了（结束、快截止、都挖完）就停。
+      for (let i = 0; i < count && !game.over; i++) {
+        const at = pickCell(game, random);
+        if (!at) break;
+        let dug = false;
+        for (let tries = 0; tries < BOT_COUNT && !dug; tries++) {
+          const k = this.botNext++ % BOT_COUNT;
+          const { broadcast, cell } = await this.dig(info, BOT_BASE + k, `机器人 ${k + 1}`, at, now);
+          if (broadcast && cell) {
+            pushes.push([broadcast, cell]);
+            dug = true;
+          }
+        }
+        if (!dug) break;
+      }
+      return { pushes, dug: pushes.length, cards: Object.keys(game.cards).length, seq: game.seq, over: game.over, actors };
+    }
+    const players = await this.allPlayers();
+    const humans = [...players.values()].filter((player) => isGuestUid(player.uid));
+    const named = [...players.values()].filter((player) => isBotUid(player.uid));
+    /** @type {{ kind: "named"|"wild", index: number, uid: number, name: string, player: Player }[]} */
+    let candidates = [];
+    if (only) {
+      // 指定某几个固定人机各行动一次（测试、定向驱动用）
+      for (const index of only) {
+        if (!Number.isSafeInteger(index) || index < 0 || index >= BOT_COUNT) continue;
+        const uid = botUidOf(index);
+        const name = botNameOf(index) ?? `机器人 ${index + 1}`;
+        const player = await this.playerOf(game, uid, name);
+        candidates.push({ kind: "named", index, uid, name, player });
+      }
+    } else {
+      // 野人机：上一批离场完了、有人在玩时，刷下一批（新随机英文名、新 uid）
+      let wildState = await this.wildState();
+      const wildLive = wildState?.slots.filter((slot) => !slot.left) ?? [];
+      if (humans.length > 0 && !game.over && wildLive.length === 0)
+        wildState = await this.spawnWildBatch(random);
+      for (const player of named) {
+        // 已耗尽的也进候选：botAct 会让它离场结算（不进候选就永远赖在榜上不走）
+        if (!player.leftAt)
+          candidates.push({ kind: "named", index: player.uid - BOT_BASE, uid: player.uid, name: player.name, player });
+      }
+      for (const slot of wildState?.slots.filter((each) => !each.left) ?? []) {
+        const player = players.get(slot.uid) ?? (await this.playerOf(game, slot.uid, slot.name));
+        if (!player.leftAt)
+          candidates.push({ kind: "wild", index: slot.slot, uid: slot.uid, name: slot.name, player });
+      }
+      // 固定人机补位（§4.3）：在线人机不够目标、累计进场未满 12 人次时，激活新的
+      const target = botTarget(humans.length, Object.keys(game.cards).length);
+      const entrants = named.filter((player) => player.digs > 0).length;
+      let activated = 0;
+      while (candidates.filter((bot) => bot.kind === "named").length < target && entrants + activated < 12) {
+        const index = Array.from({ length: BOT_COUNT }, (_, i) => i).find((i) => {
+          const known = named.find((player) => player.uid === botUidOf(i));
+          return !known || (known.digs === 0 && !known.leftAt);
+        });
+        if (index === undefined) break;
+        const uid = botUidOf(index);
+        const name = botNameOf(index) ?? `机器人 ${index + 1}`;
+        const player = await this.playerOf(game, uid, name);
+        candidates.push({ kind: "named", index, uid, name, player });
+        activated++;
+      }
+    }
+    if (candidates.length === 0) return { pushes, dug: 0, cards: Object.keys(game.cards).length, seq: game.seq, over: game.over, actors };
+    /** @type {Set<number>} */
+    const acted = new Set();
+    let dug = 0;
+    for (let i = 0; i < count && !game.over; i++) {
+      let moved = false;
+      const start = candidates.length === 0 ? 0 : this.botNext % candidates.length;
+      for (let tries = 0; tries < candidates.length && !moved; tries++) {
+        const bot = candidates[(start + tries) % candidates.length];
+        if (acted.has(bot.uid)) continue;
+        acted.add(bot.uid);
+        const out = await this.botAct(info, bot, game, now, random);
+        pushes.push(...out.pushes);
+        if (out.dug) {
+          dug += 1;
+          actors.push({ uid: bot.uid, name: bot.name, kind: bot.kind, left: out.left, points: totalOf(bot.player) });
+          this.botNext = (start + tries + 1) % candidates.length;
+          moved = true;
+        } else if (out.left) {
+          actors.push({ uid: bot.uid, name: bot.name, kind: bot.kind, left: true, points: totalOf(bot.player) });
+        }
+      }
+      if (!moved) break;
+    }
+    return { pushes, dug, cards: Object.keys(game.cards).length, seq: game.seq, over: game.over, actors };
   }
 
   /** 记下一条第 2 版推送；序号接不上（不该有）就从这条重新记。 */
@@ -539,18 +797,25 @@ export class MineRoom {
 
   /**
    * 前几名：新开的局一直记着；记录以前开的局第一次要时从所有领过的人里算一遍，存下来，
-   * 之后每领一个人更新。游客模式每次重算所有有分的人，不用缓存、不写库。
+   * 之后每领一个人更新。单机模式每次重算所有人（本房间榜：全员含 0 分/负分，已结算离场
+   * 的保留在榜上，离场的带 left 标记，前端置灰）。
    */
   async topOf(/** @type {Game} */ game, guest = false) {
     if (guest) {
-      const players = await this.storage.list({ prefix: "player:" });
-      /** @type {import("../shared/rules.mjs").TopEntry[]} */
-      let top = [];
-      for (const value of players.values()) {
+      const stored = await this.storage.list({ prefix: "player:" });
+      /** @type {Map<number, Player>} */
+      const merged = new Map();
+      for (const value of stored.values()) {
         const player = /** @type {Player} */ (value);
-        const latest = this.players.get(player.uid) ?? player;
-        if (totalOf(latest) > 0) top = topWith(top, latest);
+        merged.set(player.uid, player);
       }
+      for (const [uid, player] of this.players) merged.set(uid, player);
+      const top = [...merged.values()]
+        .map((player) => ({
+          uid: player.uid, name: player.name, points: totalOf(player), digs: player.digs,
+          ...(player.leftAt ? { left: true } : {}),
+        }))
+        .sort((a, b) => b.points - a.points || a.uid - b.uid);
       game.top = top;
       return top;
     }
@@ -570,14 +835,98 @@ export class MineRoom {
   }
 
   /**
+   * 累计积分（v2，DESIGN-V2.md 定稿）：结算发的是 MC 积分，不是钱。`bank:<uid>` 一条
+   * 记录记一个人的累计（banked）和每天结算的量（days），按 uid 持久化、跨会话累计：
+   * 真人按 guestId 派生的 uid，人机按固定 uid。野人机没有 bank 记录，天然不进总榜。
+   * @returns {Promise<{ uid: number, name: string, banked: number, days: Record<string, number> }|null>}
+   */
+  async bankOf(/** @type {number} */ uid) {
+    const key = `bank:${uid}`;
+    let rec = this.bankCache.get(key);
+    if (!rec) {
+      rec = /** @type {{ uid: number, name: string, banked: number, days: Record<string, number> }|undefined} */ (await this.storage.get(key)) ?? null;
+      if (rec) this.bankCache.set(key, rec);
+    }
+    return rec;
+  }
+
+  /** 往累计里加 points 分（只改内存里的这一份，调用方负责写存储）。 */
+  async bankAdd(/** @type {Player} */ player, /** @type {number} */ points, /** @type {number} */ now) {
+    const key = `bank:${player.uid}`;
+    let rec = this.bankCache.get(key);
+    if (!rec) {
+      rec = /** @type {{ uid: number, name: string, banked: number, days: Record<string, number> }|undefined} */ (await this.storage.get(key))
+        ?? { uid: player.uid, name: player.name, banked: 0, days: {} };
+      this.bankCache.set(key, rec);
+    }
+    const day = dayOf(now);
+    rec = { ...rec, name: player.name, banked: rec.banked + points, days: { ...rec.days, [day]: (rec.days[day] ?? 0) + points } };
+    this.bankCache.set(key, rec);
+    return rec;
+  }
+
+  /**
+   * 结算一个人进累计（v2）：手上加末影箱的分定下来（status 变成 claimed，不能再挖），
+   * 记进累计积分，离场标记 leftAt。bank=true 时才进累计（固定人机和真人）；野人机
+   * bank=false，只留当局榜上的最终分。已经结算过时不再重复加，只读回累计。
+   * @returns {Promise<{ points: number, banked: number, first: boolean }>}
+   */
+  async settlePlayer(/** @type {Game} */ game, /** @type {Player} */ player, /** @type {number} */ now, { bank = false } = {}) {
+    if (player.status === "claimed") {
+      const rec = await this.bankOf(player.uid);
+      return { points: totalOf(player), banked: rec?.banked ?? 0, first: false };
+    }
+    const points = claim(game, player, now);
+    player.leftAt = now;
+    const { cards: _cards, ...meta } = game;
+    /** @type {Record<string, unknown>} */
+    const entries = { game: meta, [`player:${player.uid}`]: player };
+    let banked = 0;
+    if (bank && points > 0) {
+      const rec = await this.bankAdd(player, points, now);
+      entries[`bank:${player.uid}`] = rec;
+      banked = rec.banked;
+    } else {
+      banked = (await this.bankOf(player.uid))?.banked ?? 0;
+    }
+    await this.storage.put(entries);
+    return { points, banked, first: true };
+  }
+
+  /**
+   * 大厅要的一间房：本房间榜（当场得分，全员）、累计记录（总榜/今日榜的原料）、
+   * 地图张数和最近动态。野人机只在本房间榜里出现，没有 bank 记录，不进总榜。
+   */
+  async board(/** @type {Info} */ info, /** @type {number} */ now) {
+    const game = await this.gameFor(info);
+    const players = await this.topOf(game, true);
+    const banks = [...(await this.storage.list({ prefix: "bank:" })).values()];
+    return {
+      room: info.id, cards: Object.keys(game.cards).length,
+      players, banks, feed: game.feed.slice(0, FEED_LIMIT),
+    };
+  }
+
+  /**
    * 领取：分（手上加末影箱）定下来，签一张凭证；再要一次还是同一张。
    * @returns {Promise<{ answer: Record<string, unknown>, broadcast: Record<string, unknown>|null }>}
    */
   async claim(/** @type {Info} */ info, /** @type {number} */ uid, /** @type {string} */ name, now = Date.now()) {
     const game = await this.gameFor(info);
     const player = await this.playerOf(game, uid, name);
-    if (info.guest === true)
-      return { answer: { ok: false, message: "游客模式不结算，分数只记在排行榜上", me: this.me(info, game, player, now) }, broadcast: null };
+    // 单机模式（v2，DESIGN-V2.md 定稿）：恢复“见好就收”结算，但发的是 MC 积分、不是钱——
+    // 不签凭证、不走红包结算（guest 环境本来就没有 CLAIM_KEY）。手里没有分时不结算。
+    if (info.guest === true) {
+      await this.settle(info, game, player, now);
+      if (player.status !== "claimed" && totalOf(player) <= 0)
+        return { answer: { ok: false, message: "手里还没有 MC，不用结算", me: this.me(info, game, player, now) }, broadcast: null };
+      await this.topOf(game, true);
+      const settled = await this.settlePlayer(game, player, now, { bank: true });
+      return {
+        answer: { ok: true, points: settled.points, banked: settled.banked, me: this.me(info, game, player, now) },
+        broadcast: settled.first ? { type: "claim", name: player.name, points: settled.points, stats: game.stats } : null,
+      };
+    }
     if (info.status !== "active" && player.status !== "claimed")
       return { answer: { ok: false, message: "红包已经结束了，没领的奖励作废", me: this.me(info, game, player, now) }, broadcast: null };
     await this.settle(info, game, player, now);

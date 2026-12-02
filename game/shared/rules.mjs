@@ -75,6 +75,7 @@ import { lavaOf, railsOf, trialLayout } from "./layouts.mjs";
  *   fixed?: Record<string, FixedKind>, vaults?: Record<string, number>, torches?: Torch[],
  *   wardenAt?: number, closed?: boolean, rails?: Record<string, import('./layouts.mjs').RailShape>,
  *   fromEye?: true, noise?: number, noiseAt?: number, wokeBy?: { uid: number, name: string, amount: number, at: number },
+ *   destroyed?: boolean,
  * }} Card
  */
 /** @typedef {{ cardId: number, index: number, kind: Kind }} Peek */
@@ -101,6 +102,7 @@ import { lavaOf, railsOf, trialLayout } from "./layouts.mjs";
  *   items?: Bag, coal?: number, stick?: number, poison?: number, chest?: number,
  *   hasteUntil?: number, slow?: number, tables?: number, maps?: number,
  *   vaultsOpened?: string[], activeAt?: number, drained?: { from: number, times: number },
+ *   leftAt?: number,
  *   peeks: Peek[], points: number, digs: number,
  *   status: 'playing'|'claimed', lastDigAt: number, lastResult: Result|null,
  *   trail?: Step[],
@@ -112,7 +114,7 @@ import { lavaOf, railsOf, trialLayout } from "./layouts.mjs";
  * ender 存进末影箱（a 是毁掉的那一半）、vault 宝库开出的分。开始记录以前就来过的人没有 trail。
  * @typedef {{ k: Kind|'poison'|'creeper'|'warden'|'ender'|'vault', a: number, p: number, b?: 1 }} Step
  */
-/** @typedef {{ uid: number, name: string, points: number }} TopEntry */
+/** @typedef {{ uid: number, name: string, points: number, digs?: number, left?: boolean }} TopEntry */
 /**
  * @typedef {{
  *   seq: number, uid: number, name: string, kind: Kind, cardId: number,
@@ -222,6 +224,38 @@ export const SHAPES = /** @type {Shape[]} */ (["h", "v", "x"]);
 export const PICK_NAMES = /** @type {Record<Shape, string>} */ ({ h: "横三格附魔镐", v: "竖三格附魔镐", x: "十字附魔镐" });
 /** 火把数的“危险”：会扣分的格子。 */
 export const DANGER = /** @type {ReadonlySet<Kind>} */ (new Set(["tnt", "crystal", "spawner"]));
+/**
+ * 地图销毁时算的“正分值格子”（DESIGN-V2.md 定稿）：未挖开的绿宝石/钻石/金苹果/
+ * 末影珍珠，末影之眼也算（它能开出特殊区块有大奖；只剩眼就销毁会弄坏末影之眼机制）。
+ * 注意：远古残骸、箱子矿车这类有条件才给分的格子不在这张表里——按定稿的字面定义，
+ * 只剩它们时地图照样销毁（见 DESIGN-V2.md 实现备注）。
+ */
+export const POSITIVE_KINDS = /** @type {ReadonlySet<Kind>} */ (new Set(["emerald", "diamond", "apple", "pearl", "eye"]));
+/** 这张卡上还剩几个没挖开的正分值格子（关掉/作废的卡是 0）。 */
+export function positiveCellsLeft(/** @type {Card} */ card) {
+  if (card.closed || card.destroyed) return 0;
+  return card.deck.reduce((count, kind, index) =>
+    count + (POSITIVE_KINDS.has(kind) && card.opened[index] === null && card.fixed?.[index] === undefined ? 1 : 0), 0);
+}
+/**
+ * 地图销毁（v2，DESIGN-V2.md 定稿）：没有固定倒计时，只在没有积分可得时销毁——
+ * 每次挖完结算后检查，正分值格子剩 0 的卡标记 destroyed（独立字段，不复用监守者的
+ * closed 语义，前端据此显示“已关闭/作废”）、finished 置真，剩余格子作废。返回销毁的卡号。
+ * 新图只靠挖末影珍珠开，不自动开。
+ */
+export function destroyDepletedCards(/** @type {Game} */ game) {
+  /** @type {number[]} */
+  const destroyed = [];
+  for (const card of Object.values(game.cards)) {
+    if (card.finished || card.closed || card.destroyed) continue;
+    if (positiveCellsLeft(card) === 0) {
+      card.destroyed = true;
+      card.finished = true;
+      destroyed.push(card.id);
+    }
+  }
+  return destroyed;
+}
 /** 藏宝图抽种类的权重：按价值的倒数（绿宝石 1、金苹果 3、钻石 5、远古残骸 10），乘 30 取整。 */
 export const MAP_WEIGHTS = /** @type {const} */ ({ emerald: 30, apple: 10, diamond: 6, debris: 3 });
 /** 长出来的卡抽区块（百分比的累计上限）：普通 55，试炼密室 12，废弃矿井 12，下界 11，深暗之域 10。 */
@@ -849,10 +883,11 @@ export function dugOf(/** @type {Card} */ card) {
   return card.opened.reduce((count, cell) => count + (cell !== null && !cell.burn ? 1 : 0), 0);
 }
 
-/** 没有这一格、固定的格子、挖开的格子、挖完的卡：挖不了时一句话。 */
+/** 没有这一格、固定的格子、挖开的格子、挖完的卡、作废的卡：挖不了时一句话。 */
 function cellRefused(/** @type {Card|undefined} */ card, /** @type {number} */ index) {
   if (!card) return "没有这张卡";
   if (!Number.isSafeInteger(index) || index < 0 || index >= card.deck.length) return "没有这一格";
+  if (card.destroyed) return "这张卡已经作废，剩余格子不能再挖";
   if (card.closed) return "监守者醒了，这张卡已经关闭，不能再挖";
   if (card.finished) return "这张卡已经挖完了";
   return null;
@@ -1240,9 +1275,9 @@ function giveLoot(/** @type {Player} */ player, /** @type {Bag} */ bag, /** @typ
  */
 const UNBURNABLE = /** @type {ReadonlySet<Kind>} */ (new Set(["debris", "pearl", "eye"]));
 
-/** 还能挖的卡（没关）上还有没挖开的末影珍珠吗：没有了地图就长不动。 */
+/** 还能挖的卡（没关、没作废）上还有没挖开的末影珍珠吗：没有了地图就长不动。 */
 function pearlsLeft(/** @type {Game} */ game) {
-  return Object.values(game.cards).some((card) => !card.closed
+  return Object.values(game.cards).some((card) => !card.closed && !card.destroyed
     && card.deck.some((kind, at) => kind === "pearl" && card.opened[at] === null && card.fixed?.[at] === undefined));
 }
 
@@ -1735,6 +1770,7 @@ export function publicCard(/** @type {Card} */ card, /** @type {Pick<Rules, 'hin
     ...(rules?.hint === "hide" ? {} : { left }), finished: card.finished,
     // 复制一份：攒着没发的推送不能跟着之后的改动变
     ...(card.fixed ? { fixed: { ...card.fixed } } : {}),
+    ...(card.destroyed ? { destroyed: true } : {}),
     ...(card.vaults ? { vaults: { ...card.vaults } } : {}),
     ...(card.rails ? { rails: { ...card.rails } } : {}),
     ...(card.torches ? { torches: publicTorches(card) } : {}),

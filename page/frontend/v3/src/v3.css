@@ -919,3 +919,45 @@ button.effect-body { cursor: pointer; }
 .owner-level.is-hell { background: #ff7a3d; }
 .owner-level.is-easy { background: #9fe0a8; }
 .summary-me { display: inline-flex; align-items: center; gap: 6px; }
+
+/* 单机模式大厅（DESIGN-V2.md 定稿）：三栏式——左我的状态 / 中难度选择 / 右排行榜+战报 */
+.lobby { display: grid; gap: 14px; width: min(1060px, 96vw); max-height: calc(100dvh - 32px); margin: auto; padding: 18px; overflow: auto; color: var(--ink); background: #10161bcc; border: 1px solid #ffffff1f; border-radius: 14px; backdrop-filter: blur(6px); }
+.lobby-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.lobby-head h2 { margin: 0; font-size: 19px; }
+.lobby-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.lobby-refresh { margin-left: auto; padding: 6px 12px; color: var(--ink); background: #ffffff14; border: 1px solid #ffffff2b; border-radius: 8px; }
+.lobby-cols { display: grid; grid-template-columns: 220px 1fr 300px; gap: 14px; align-items: start; }
+.lobby-col { display: grid; gap: 10px; padding: 14px; background: #ffffff08; border: 1px solid #ffffff14; border-radius: 10px; }
+.lobby-col h3 { margin: 0; color: #d1c1a6; font-size: 14px; }
+.lobby-me dl { display: grid; gap: 8px; margin: 0; }
+.lobby-me dl > div { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.lobby-me dt { color: var(--muted); }
+.lobby-me dd { margin: 0; font-variant-numeric: tabular-nums; }
+.lobby-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.lobby-room { display: grid; gap: 6px; padding: 12px; background: #ffffff08; border: 1px solid #ffffff14; border-radius: 10px; }
+.lobby-room.is-last { border-color: #e9b56b66; }
+.lobby-room-head { display: flex; align-items: baseline; gap: 10px; font-size: 13px; }
+.lobby-room-head b { font-size: 15px; }
+.lobby-room p { margin: 0; color: var(--muted); font-size: 12px; }
+.lobby-room button { justify-self: start; padding: 7px 16px; color: #1b1408; font-weight: 650; background: linear-gradient(#f1c57f, #d79b4f); border: 0; border-radius: 8px; }
+.lobby-room button:disabled { opacity: .45; cursor: not-allowed; }
+.lobby-tabs { display: flex; gap: 6px; }
+.lobby-tabs button, .lobby-room-tabs button { padding: 5px 10px; color: var(--muted); font-size: 13px; background: transparent; border: 1px solid #ffffff22; border-radius: 999px; }
+.lobby-tabs button.is-on, .lobby-room-tabs button.is-on { color: #1b1408; background: #e9b56b; border-color: #e9b56b; }
+.lobby-room-tabs { display: flex; gap: 6px; }
+.lobby-board { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.lobby-board li { display: flex; align-items: center; gap: 8px; padding: 5px 8px; font-size: 13px; border-radius: 6px; }
+.lobby-board li:nth-child(odd) { background: #ffffff08; }
+.lobby-board li.is-me { background: #e9b56b26; box-shadow: inset 0 0 0 1px #e9b56b55; }
+.lobby-board li.is-left { opacity: .55; }
+.lobby-feed { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 1.5; }
+.lobby-feed b { color: #d1c1a6; }
+.lobby-feed span { color: var(--muted); }
+@media (max-width: 860px) {
+  .lobby-cols { grid-template-columns: 1fr; }
+}
+
+/* 榜单：已离场灰字，负分红色（单机模式 v2） */
+.summary-top li.is-left, .lobby-board li.is-left { opacity: .55; }
+.top-points.is-bad { color: #e8897e; }
+.lobby-button { padding: 6px 10px; color: var(--ink); background: #ffffff14; border: 1px solid #ffffff2b; border-radius: 8px; font-size: 13px; }

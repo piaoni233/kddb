@@ -14,7 +14,7 @@ import { signVoucher } from "../shared/voucher.mjs";
 import { makeNonce, makeTicket, nonceValid, readTicket, TICKET_TTL_MS, verifyIdentity } from "./auth.mjs";
 import { pageFrom } from "./page.mjs";
 import { BOT_BASE, BOT_DIGS_MAX, botKeyValid } from "./bots.mjs";
-import { GUEST_INFO, GUEST_ROOM, guestNameOk, guestUidOf } from "./guest.mjs";
+import { GUEST_ROOMS, aggregateLobby, guestInfoOf, guestNameOk, guestRoomOf, guestUidOf } from "./guest.mjs";
 import { PresenceRoom, SWEEP_QUIET_MS } from "./presence.mjs";
 import { LivePushes } from "./push.mjs";
 import { MineRoom, RoomError } from "./room.mjs";
@@ -61,6 +61,13 @@ export default {
     if (url.pathname === "/v3") return Response.redirect(`${url.origin}/v3/${url.search}`, 301);
     if (url.pathname === "/v3/") return pageFrom(await env.ASSETS.fetch(request), env.HB_ORIGIN);
     if (!url.pathname.startsWith("/v3/api/")) return env.ASSETS.fetch(request);
+    // 单机模式旧地址 ?hb=lobby 继续可用，映射到 lobby-normal（同一间房，不是两间）：
+    // 后面的票据、房间路由都按改写后的名字走。注意要把改写后的请求交给房间。
+    let inbound = request;
+    if (env.GUEST_MODE === "true" && url.searchParams.get("hb") === "lobby") {
+      url.searchParams.set("hb", "lobby-normal");
+      inbound = new Request(url, request);
+    }
     if (request.method === "OPTIONS")
       return withCors(request, env, new Response(null, {
         status: 204,
@@ -70,6 +77,12 @@ export default {
           "Access-Control-Max-Age": "600",
         },
       }));
+    // 大厅聚合：三个房间的本房间榜 + 总榜 + 今日榜（GET /v3/api/lobby，不用票据，
+    // 榜单本来就是公开的）。hb 参数可不带，带了也只认单机模式的房间。
+    if (url.pathname === "/v3/api/lobby" && request.method === "GET") {
+      if (env.GUEST_MODE !== "true") return withCors(request, env, json({ message: "没有这个接口" }, 404));
+      return withCors(request, env, json(await lobbyOf(env)));
+    }
     const hongbao = url.searchParams.get("hb") ?? "";
     if (!HONGBAO_ID.test(hongbao)) return withCors(request, env, json({ message: "没有红包编号" }, 400));
     // 两条实时连接：票据先在这里验，验不过的不进房间（Cloudflare 的建议，省一次房间请求）
@@ -84,10 +97,31 @@ export default {
       }
     }
     const stub = env.MINE.get(env.MINE.idFromName(hongbao), { locationHint: "apac" });
-    const response = await stub.fetch(request);
+    const response = await stub.fetch(inbound);
     return response.status === 101 ? response : withCors(request, env, response);
   },
 };
+
+/**
+ * 大厅聚合：三个房间各出一份 board（本房间榜 + 累计记录 + 动态），在这里合成三榜。
+ * 某间房读不到时按空房算，大厅不因为一间房掉线就整个打不开。
+ * @param {Env} env
+ */
+async function lobbyOf(env) {
+  /** @type {Parameters<typeof aggregateLobby>[0]} */
+  const rooms = [];
+  for (const room of GUEST_ROOMS) {
+    try {
+      const stub = env.MINE.get(env.MINE.idFromName(room), { locationHint: "apac" });
+      const response = await stub.fetch(new Request(`https://lobby/v3/api/board?hb=${room}`));
+      if (response.ok) rooms.push(await response.json());
+      else rooms.push({ room, cards: 0, players: [], banks: [], feed: [] });
+    } catch {
+      rooms.push({ room, cards: 0, players: [], banks: [], feed: [] });
+    }
+  }
+  return aggregateLobby(rooms, Date.now());
+}
 
 /**
  * 实时连接是谁：票据里的人。Stage 上压测的机器人（带 BOT_KEY，只连 presence）是“机器人 N”。
@@ -162,7 +196,10 @@ export class MineObject extends DurableObject {
    * 同时要的共用一次读（以前每 30 秒那一下，正在挖的人都要等红包站、各读一遍）。
    */
   async info(/** @type {string} */ hongbao) {
-    if (this.env.GUEST_MODE === "true" && hongbao === GUEST_ROOM) return GUEST_INFO;
+    if (this.env.GUEST_MODE === "true") {
+      const guest = guestInfoOf(hongbao);
+      if (guest) return guest;
+    }
     const kept = this.infoKept;
     const age = kept ? Date.now() - kept.at : Infinity;
     if (kept && age < INFO_TTL_MS) return kept.info;
@@ -212,7 +249,7 @@ export class MineObject extends DurableObject {
         const body = /** @type {{ guest?: unknown, guestId?: unknown, name?: unknown }} */ (await request.json().catch(() => ({})));
         if (body?.guest === true) {
           if (this.env.GUEST_MODE !== "true") return json({ message: "没有这个接口" }, 404);
-          if (hongbao !== GUEST_ROOM) return json({ message: "游客只能进大厅" }, 400);
+          if (!guestRoomOf(hongbao)) return json({ message: "单机模式只能进这三个难度的房间" }, 400);
           if (typeof body.guestId !== "string" || !HONGBAO_ID.test(body.guestId))
             return json({ message: "游客编号不对" }, 400);
           const name = guestNameOk(body.name);
@@ -256,14 +293,22 @@ export class MineObject extends DurableObject {
         return new Response(null, { status: 101, webSocket: pair[0] });
       }
 
-      // Stage 压测：机器人挖 count 格（只有设了 BOT_KEY 的环境有）
+      // Stage 压测 / 单机模式机器人：挖 count 格（只有设了 BOT_KEY 的环境有）。
+      // 单机模式可以指定某几个固定人机（bots: [序号]），不指定就按房间的人机规则轮换。
       if (route === "POST /bots") {
         if (!botKeyValid(request.headers.get("X-Bot-Key"), this.env.BOT_KEY)) return json({ message: "没有这个接口" }, 404);
-        const body = /** @type {{ count?: unknown }} */ (await request.json().catch(() => ({})));
+        const body = /** @type {{ count?: unknown, bots?: unknown }} */ (await request.json().catch(() => ({})));
         const count = Math.min(BOT_DIGS_MAX, Math.max(1, Math.floor(Number(body.count)) || 1));
-        const { pushes, ...out } = await this.room.botDigs(await this.info(hongbao), count, Date.now());
+        const bots = Array.isArray(body.bots) ? body.bots.map((index) => Math.floor(Number(index))).filter((index) => Number.isSafeInteger(index)) : null;
+        const { pushes, ...out } = await this.room.botDigs(await this.info(hongbao), count, Date.now(), Math.random, { bots });
         for (const [broadcast, cell] of pushes) this.pushes.push(broadcast, cell);
         return json(out);
+      }
+
+      // 大厅要的一间房：本房间榜 + 累计记录 + 动态（单机模式才有，不用票据）。
+      if (route === "GET /board") {
+        if (this.env.GUEST_MODE !== "true" || !guestRoomOf(hongbao)) return json({ message: "没有这个接口" }, 404);
+        return json(await this.room.board(await this.info(hongbao), Date.now()));
       }
 
       const who = await this.ticketOf(request.headers.get("Authorization"), hongbao);

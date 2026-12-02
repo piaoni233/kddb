@@ -96,6 +96,16 @@ test('游客 hello：POST hello 带 guest/name/guestId，返回票据和 uid 存
   assert.equal(game.uid, 7)
 })
 
+test('大厅：GET lobby 不用票据，返回三榜', async () => {
+  fetchLog.length = 0
+  const game = new api.GameApi('lobby-normal')
+  const lobby = await game.lobby()
+  const call = fetchLog.find(entry => entry.method === 'GET' && entry.path === 'lobby')
+  assert.ok(call, 'should GET lobby')
+  assert.equal(call.headers?.authorization, undefined)
+  assert.ok(lobby)
+})
+
 test('window.__API_BASE__ 可以覆盖默认的接口地址', () => {
   globalThis.window.__API_BASE__ = 'https://api.example.test/v3/api/'
   try {
