@@ -71,6 +71,14 @@
 4. **小疑点**：①盾牌计数：服务端逻辑经测试证明正确（每挡一次减一面），前端显示路径也是直读，未复现为持续 bug，不改。②苦力怕：触发逻辑正常（60 秒不挖不使道具才来，主动挖会重置 `activeAt`；已结算玩家不触发）；大厅文案“苦力怕 60 秒来一次”有歧义，改成“60 秒不挖，苦力怕就来”。
 
 修复后测试：game 155/155（+2 个新回归测试）、根 12/12、前端 144/144；`typecheck:v3` 与 `build:pages` 通过。
+
+### 部署验证（2026-12-03 ~03:00，线上实测）
+
+- Worker guest 环境 Version ID 1caffba2，前端 Pages `index-B5WxWmmX.js`（旧包已删）。
+- **bug 1 线上端到端 PASS**：新游客挖 3 格得 46MC → 结算（banked 46）→ 同一 guestId 重进房间变新局（playing、0 分、30 镐、0 挖）→ 新局能挖；bank 46MC 完好。
+- **bug 2 线上证实**：人机老矿工结算后 138MC 进了总榜，和真人同榜；总榜现为验证Kemew 386、修复验证（测试号）、老矿工 138、结算阿土二 23。
+- **部署教训：普通 `wrangler deploy` 不更新运行中的 Durable Object**——正在跑的 DO 一直用旧代码，直到它空闲才切新代码（deferred 策略最长等 5 分钟；本局因机器人/闹钟一直有事做，6 分钟后仍是旧行为）。修完第一次部署（Version ID e965e1a0）后线上仍是旧行为；必须用 `wrangler deploy --env guest --durable-objects-code-update-mode immediate` 强制正在跑的 DO 立即切新代码（存储数据保留，只丢内存态，游戏从存储重读）。以后改 Worker 代码要立即生效，都用 immediate。
+- 线上测试留下的“修复验证”玩家（161/87/46/23MC，各是不同 guestId）和“调试”0 分会自然下沉，不用管。
 - 本地联调（`wrangler dev --env guest`，.dev.vars 本地测试值）：大厅空榜 200；三房间 hello（稿子 40/30/20、旧 `hb=lobby` 映射到 lobby-normal、同 guestId 各房间 uid 相同）；挖格得分；`/bots {count:1}` 每次只挖一格，演员轮换（野人机 RapidBuilder/GoldenMiner → 固定人机 老矿工/挖矿佬）；本房间榜 5 人含 0 分野人机；claim 返回 `{ok, points: 56, banked: 56}`、无 voucher、再结算不重复记；大厅总榜/今日榜只有已结算的真人；挖空卡 1（22 挖后正分值归零、只剩 1 颗 TNT）→ `destroyed: true`，再挖被拒“这张卡已经作废”；全部挖完的卡显示 finished（见上）。苦力怕/末影之眼/特殊区块的触发逻辑由 rules 测试覆盖（“特殊区块和监守者”等组），live 只验证了珍珠长新卡（废弃矿井）和各房间的 `eyeEvery`/`creeper` 参数确实按难度分档下发。
 
 ## 0. 一句话总结
