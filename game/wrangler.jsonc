@@ -4,7 +4,7 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "hbweb-kddb",
-  "account_id": "fd9563d3d06aeeca5665fcdec5efbb80",
+  "account_id": "c3e78fd9c7bb78509dcee7aa080bd9af",
   "main": "worker/index.mjs",
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
