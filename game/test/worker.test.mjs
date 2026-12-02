@@ -1279,6 +1279,109 @@ describe("单机模式 v2（DESIGN-V2.md 定稿）", () => {
     assert.equal(lobby.rooms[0].players[0].name, "阿土");
   });
 
+  it("结算后重进开新局：claimed 玩家再 hello（freshStart）重置为新一局，累计 bank 不丢", async () => {
+    const room = new MineRoom(memory(), tools);
+    const entered = await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    assert.equal(entered.me.status, "playing");
+    assert.equal(entered.me.chances, 30);
+    // 挖几格、结算
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    let t = NOW + 2000;
+    let dug = 0;
+    for (const card of Object.values(game.cards)) {
+      if (card.finished) continue;
+      for (let idx = 0; idx < card.opened.length && dug < 3; idx++) {
+        if (card.opened[idx] === null && card.fixed?.[idx] === undefined) {
+          t += 2000;
+          const res = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: card.id, index: idx }, t);
+          if (res.answer.ok) dug++;
+        }
+      }
+      if (dug >= 3) break;
+    }
+    assert.ok(dug > 0, "要挖到格子才有分可结");
+    const claimed = await room.claim(GUEST_INFO, 800000001, "阿土", t + 2000);
+    assert.equal(claimed.answer.ok, true);
+    assert.ok(claimed.answer.points > 0, "结算要有分");
+    const banked = claimed.answer.banked;
+    // 结算后再进房间（hello 走 freshStart）：重置为新一局，不是恢复旧局
+    t += 4000;
+    const again = await room.state(GUEST_INFO, 800000001, "阿土", t, { freshStart: true });
+    assert.equal(again.me.status, "playing");
+    assert.equal(again.me.points, 0);
+    assert.equal(again.me.chances, 30);
+    assert.equal(again.me.digs, 0);
+    // 累计还在：bank 记录没被重置清掉
+    const board = await room.board(GUEST_INFO, t);
+    const bank = board.banks.find((entry) => entry.uid === 800000001);
+    assert.ok(bank, "累计 bank 还在");
+    assert.equal(bank.banked, banked);
+    // 新一局能挖：不被 claimed 挡
+    const fresh = game.cards[1];
+    const openIdx = fresh.deck.findIndex((_, index) => fresh.opened[index] === null && fresh.fixed?.[index] === undefined);
+    assert.ok(openIdx >= 0, "卡 1 里要有没挖开的格子");
+    const redug = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: 1, index: openIdx }, t + 2000);
+    assert.equal(redug.answer.ok, true);
+    // 没结算过的玩家 hello 不重置：进行中的局不受影响
+    const room2 = new MineRoom(memory(), tools);
+    await room2.state(GUEST_INFO, 800000002, "小明", NOW);
+    await room2.dig(GUEST_INFO, 800000002, "小明", { cardId: 1, index: 0 }, NOW + 2000);
+    const kept = await room2.state(GUEST_INFO, 800000002, "小明", NOW + 4000, { freshStart: true });
+    assert.equal(kept.me.status, "playing");
+    assert.equal(kept.me.digs, 1);
+  });
+
+  it("真人结算不丢人机累计：人机离场进 bank 后，真人结算，总榜里人机还在", async () => {
+    const room = new MineRoom(memory(), tools);
+    await room.state(GUEST_INFO, 800000001, "阿土", NOW);
+    let n = 0;
+    const random = () => ((n = (n * 9301 + 49297) % 233280) / 233280);
+    let t = NOW + 2000;
+    // 人机多挖几轮，攒点分
+    for (let round = 0; round < 6; round++) {
+      t += 2000;
+      await room.botDigs(GUEST_INFO, 5, t, random);
+    }
+    // 找一个挖过分的固定人机，把它的稿子清零，下一轮离场结算进 bank
+    const named = [...room.players.values()].find((player) => isBotUid(player.uid) && player.points > 0);
+    assert.ok(named, "要有一个挖过分的固定人机");
+    named.chances = 0;
+    named.items.pick = { h: 0, v: 0, x: 0 };
+    named.items.table = 0;
+    t += 5000;
+    await room.botDigs(GUEST_INFO, 5, t, random);
+    const boardBefore = await room.board(GUEST_INFO, t);
+    const botBank = boardBefore.banks.find((bank) => bank.uid === named.uid);
+    assert.ok(botBank, "离场的人机要有 bank 记录");
+    assert.ok(botBank.banked > 0, "bank 要有分");
+    // 真人挖几格、结算
+    const game = /** @type {NonNullable<typeof room.game>} */ (room.game);
+    let dug = 0;
+    for (const card of Object.values(game.cards)) {
+      if (card.finished) continue;
+      for (let idx = 0; idx < card.opened.length && dug < 3; idx++) {
+        if (card.opened[idx] === null && card.fixed?.[idx] === undefined) {
+          t += 2000;
+          const res = await room.dig(GUEST_INFO, 800000001, "阿土", { cardId: card.id, index: idx }, t);
+          if (res.answer.ok) dug++;
+        }
+      }
+      if (dug >= 3) break;
+    }
+    assert.ok(dug > 0, "真人要挖到格子");
+    const claimed = await room.claim(GUEST_INFO, 800000001, "阿土", t + 2000);
+    assert.equal(claimed.answer.ok, true);
+    // 结算后：人机的 bank 还在、真人自己的 bank 也在、总榜里两者都在
+    const boardAfter = await room.board(GUEST_INFO, t + 2000);
+    const botBankAfter = boardAfter.banks.find((bank) => bank.uid === named.uid);
+    assert.ok(botBankAfter, "真人结算后人机 bank 还在");
+    assert.equal(botBankAfter.banked, botBank.banked);
+    assert.ok(boardAfter.banks.some((bank) => bank.uid === 800000001), "真人自己的 bank 也在");
+    const lobby = aggregateLobby([{ room: "lobby-normal", cards: 1, players: boardAfter.players, banks: boardAfter.banks, feed: [] }], t + 2000);
+    assert.ok(lobby.total.some((entry) => entry.uid === named.uid), "总榜里人机还在");
+    assert.ok(lobby.total.some((entry) => entry.uid === 800000001), "总榜里真人也在");
+  });
+
   it("机器人一次一格、每秒一次：count=1 只挖一格，同一人机 1 秒内第二次挖被挡下", async () => {
     const room = new MineRoom(memory(), tools);
     await room.state(GUEST_INFO, 800000001, "阿土", NOW);

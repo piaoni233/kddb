@@ -166,9 +166,17 @@ export class MineRoom {
    * 整局和自己的。网页打开（hello、GET /state）时苦力怕重新计时（touch；只记在内存里，不为它
    * 写存储）；漏了推送补整局时不算（since 传 touch: false）。
    */
-  async state(/** @type {Info} */ info, /** @type {number} */ uid, /** @type {string} */ name, /** @type {number} */ now, { touch = true } = {}) {
+  async state(/** @type {Info} */ info, /** @type {number} */ uid, /** @type {string} */ name, /** @type {number} */ now, { touch = true, freshStart = false } = {}) {
     const game = await this.gameFor(info);
-    const player = await this.playerOf(game, uid, name);
+    let player = await this.playerOf(game, uid, name);
+    // 单机模式：结算过的玩家再进房间就是新一局。累计 MC 已经记进 bank:<uid>，
+    // 这里只清当局（新稿子数、0 分、playing），不丢累计。红包站不重置（结算是一次性的）。
+    // freshStart 只由 hello（进房间）传，state 轮询、since 都不传，所以不会把进行中的局清掉。
+    if (freshStart && info.guest === true && player.status === "claimed") {
+      player = newPlayer(game, uid, name);
+      this.players.set(uid, player);
+      await this.save(game, player, { [`player:${uid}`]: player }, now);
+    }
     const drained = await this.settle(info, game, player, now);
     if (touch && game.rules.items) player.activeAt = now;
     return {

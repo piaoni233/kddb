@@ -177,6 +177,20 @@ function guestIdOf() {
   return guestId
 }
 
+/**
+ * 游客 id → 玩家编号：和服务端 guestUidOf（game/worker/guest.mjs）同一份
+ * FNV-1a 32 位哈希，800_000_000 + 哈希 % 100_000_000。进大厅就按它认人，
+ * 不用等进房间才知道自己是谁（刷新后“我的状态”也不再清空）。
+ */
+function guestUidOf(guestId: string) {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < guestId.length; i++) {
+    hash ^= guestId.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return 800_000_000 + ((hash >>> 0) % 100_000_000)
+}
+
 /** 大厅数据（不用票据）：读一次放进 lobbyAtom，大厅和回大厅都用它。 */
 export async function fetchLobby() {
   const api = new GameApi('lobby-normal')
@@ -188,6 +202,18 @@ export async function fetchLobby() {
 /** 进站先到大厅：读大厅数据，失败了才报错（不直接跳进房间）。 */
 export async function startLobby() {
   store.set(phaseAtom, 'starting')
+  // 单机模式的金额单位是 MC（最小单位 1），不是 LDC 的分：进大厅就定下来，
+  // 不然首次渲染会把 386 MC 写成 3.86 MC（moneyStep 默认是 0.01）。
+  setMoneyStep('1')
+  // 恢复本机身份（昵称和玩家编号，累计按编号认人）：刷新后“我的状态”不再清空，
+  // 总榜里自己的累计也不再是 0。
+  try {
+    const savedName = localStorage.getItem(GUEST_NAME_KEY)
+    if (savedName) store.set(guestNameAtom, savedName)
+  } catch {
+    // 读不到也照样进大厅
+  }
+  store.set(uidAtom, guestUidOf(guestIdOf()))
   try {
     await fetchLobby()
     store.set(phaseAtom, 'lobby')

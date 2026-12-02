@@ -111,7 +111,7 @@ export function TopBar({ onRules, onLobby }: { onRules: () => void; onLobby?: ()
       {settled ? <span className="claim-done">领取完成</span>
         : <button type="button" className="claim-button" disabled={claiming === 'working' || empty} aria-expanded={asks ? confirming : undefined}
           onClick={() => asks ? setConfirming(true) : void claim()}>
-          {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? '重新提交' : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
+          {claiming === 'working' ? '正在领取' : claimed || claiming === 'filled' ? (guest ? '已领取' : '重新提交') : empty && blocked ? '没有奖励' : blocked ? '领取' : '见好就收'}
         </button>}
     </div>
     <SoundButton />

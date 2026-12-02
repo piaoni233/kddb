@@ -9,8 +9,8 @@ import type { LobbyEntry, LobbyRoom, TopEntry } from './types'
 
 const ROOMS = [
   { room: 'lobby-easy', label: '轻松', chances: 40, creeper: '苦力怕不来', eye: '每 3 张卡一颗末影之眼' },
-  { room: 'lobby-normal', label: '标准', chances: 30, creeper: '苦力怕 60 秒来一次', eye: '每 3 张卡一颗末影之眼' },
-  { room: 'lobby-tough', label: '刺激', chances: 20, creeper: '苦力怕 60 秒来一次', eye: '每 2 张卡一颗末影之眼' },
+  { room: 'lobby-normal', label: '标准', chances: 30, creeper: '60 秒不挖，苦力怕就来', eye: '每 3 张卡一颗末影之眼' },
+  { room: 'lobby-tough', label: '刺激', chances: 20, creeper: '60 秒不挖，苦力怕就来', eye: '每 2 张卡一颗末影之眼' },
 ] as const
 
 type Tab = 'room' | 'total' | 'today'

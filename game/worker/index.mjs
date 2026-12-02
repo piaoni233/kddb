@@ -258,7 +258,9 @@ export class MineObject extends DurableObject {
           const uid = guestUidOf(body.guestId);
           const info = await this.info(hongbao);
           const ticket = await makeTicket(this.env.TICKET_KEY, { uid, name, hongbao, exp: now + TICKET_TTL_MS });
-          return json({ ticket, uid, ...(await this.room.state(info, uid, name, now)) });
+          // 进房间（hello）就是新一局的开始：单机模式里结算过的玩家在这里重置当局，
+          // 红包站不受影响（state 里只对 guest 且 status 是 claimed 才重置）。
+          return json({ ticket, uid, ...(await this.room.state(info, uid, name, now, { freshStart: true })) });
         }
         const token = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
         const now = Date.now();

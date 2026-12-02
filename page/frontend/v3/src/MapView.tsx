@@ -17,7 +17,7 @@ import { landMs, PearlFlight } from './PearlFlight'
 import { eyeCardsOf, isSpecial, nearestSpecial } from './eye'
 import { useCooling } from './Hud'
 import {
-  aimAtom, blockedAtom, dig, focusRequestAtom, freshAtom, gameAtom, jpTargetAtom, heldAtom, hongbaoAtom, itemsVersionAtom, meAtom, newCardAtom, peekedAtom, pendingAtom, putDown, settledAtom, store, uidAtom,
+  aimAtom, blockedAtom, dig, focusRequestAtom, freshAtom, gameAtom, guestAtom, jpTargetAtom, heldAtom, hongbaoAtom, itemsVersionAtom, meAtom, newCardAtom, peekedAtom, pendingAtom, putDown, settledAtom, store, uidAtom,
 } from './state'
 import { Toolbar } from './Toolbar'
 import { aimInfo, anchorFor, torchHoverAtom, applyAt } from './aim'
@@ -66,6 +66,7 @@ export function MapView() {
   const setNewCard = useSetAtom(newCardAtom)
   const focusRequest = useAtomValue(focusRequestAtom)
   const settled_ = useAtomValue(settledAtom)
+  const guest = useAtomValue(guestAtom)
   const reduced = useReducedMotion() ?? false
   const cooling = useCooling()
   const held = useAtomValue(heldAtom)
@@ -513,8 +514,12 @@ export function MapView() {
   }
 
   // 地图上方一条：为什么现在不能挖（不用等点了才知道）
+  // 单机模式没有“提交”这一步：结算就是落定，claimed 只是说这一局已经结完了，
+  // 回大厅可以再开一局（服务端 hello 时会重置当局）。别再写“还没提交成功”。
   const banner = settled_ ? null
-    : me?.status === 'claimed' ? '已经领取，但还没提交成功：点上面的「重新提交」'
+    : me?.status === 'claimed'
+      ? guest ? '已经结算成 MC 了，回大厅可以再开一局'
+        : '已经领取，但还没提交成功：点上面的「重新提交」'
       : blocked
   /** 画面里的卡（落定的位置，四周多 200 像素）：谁在看的小牌子、深暗之域的噪音 */
   const nearCards = useMemo(() => level === 0 ? [] : cards.filter(card => onScreen(card, cullAt, view, 200)), [cards, cullAt, level, view])

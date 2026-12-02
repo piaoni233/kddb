@@ -62,6 +62,15 @@
 - `cd game && npm test`：153/153（rules 86 + worker 67，含新加的销毁、三榜、野人机、道具同机制、冷却、结算进累计等测试）。
 - 根目录 `npm test`：12/12；`npm run check`：通过。
 - `cd page/frontend && npm test`：144/144（含新加的 `lobby()` API 测试）；`KDDB_API_BASE=http://127.0.0.1:8787/v3/api/ npm run build:pages` 通过。
+
+### bug 修复（2026-12-03，浏览器真实验证后，用户说“修”）
+
+1. **结算后开不了新局（主 bug）**：根因是单机模式没有新一局机制——`claim()` 把玩家 status 置 `claimed` 后永久拒绝挖掘，前端 `settledAtom` 只在内存里，重进房间时服务端仍是 claimed，`MapView` 就误报“已经领取，但还没提交成功”。修法：`POST /hello`（进房间）时，`room.state(..., { freshStart: true })` 对 guest 且 claimed 的玩家重置当局（新稿子数、0 分、playing），累计 MC 已在 `bank:<uid>` 里，不丢；红包站不受影响（只对 guest 重置）。前端：`MapView` 的 claimed 提示在单机模式改成“已经结算成 MC 了，回大厅可以再开一局”，顶栏按钮在单机模式把“重新提交”改成“已领取”。测试：新增“结算后重进开新局”（含没结算的玩家 hello 不重置）。
+2. **结算后总榜机器人累计消失**：复现测试证明 claim 路径不丢 bank（人机 bank 在总榜里还在，见新增测试“真人结算不丢人机累计”）；线上当时没有机器人 bank 记录是因为机器人还在当局中、没结算过（属正常）。验证员首次看到的 IronDiamond 2533MC 等数字按现有代码无法解释（野人机从不写 bank），定为未复现的瞬时现象，修后部署再在线上复核。代码本身没改 bank/聚合路径，只加了回归测试锁住正确行为。
+3. **刷新后数值与身份显示异常**：根因是 `moneyStep` 默认 `'0.01'`（LDC 的分），`setMoneyStep('1')` 只在进房间（`startGuest`）时调，大厅路径（`startLobby`）没调，首次渲染把 386 MC 写成 3.86 MC；且大厅从不读 localStorage 的昵称/游客 id，`guestNameAtom`/`uidAtom` 只在 `startGuest` 里设。修法：`startLobby()` 里先 `setMoneyStep('1')`，再从 localStorage 恢复昵称，并用前端复刻的 FNV-1a `guestUidOf`（与服务端 `guest.mjs` 同一份算法）算出 uid 设进 `uidAtom`。
+4. **小疑点**：①盾牌计数：服务端逻辑经测试证明正确（每挡一次减一面），前端显示路径也是直读，未复现为持续 bug，不改。②苦力怕：触发逻辑正常（60 秒不挖不使道具才来，主动挖会重置 `activeAt`；已结算玩家不触发）；大厅文案“苦力怕 60 秒来一次”有歧义，改成“60 秒不挖，苦力怕就来”。
+
+修复后测试：game 155/155（+2 个新回归测试）、根 12/12、前端 144/144；`typecheck:v3` 与 `build:pages` 通过。
 - 本地联调（`wrangler dev --env guest`，.dev.vars 本地测试值）：大厅空榜 200；三房间 hello（稿子 40/30/20、旧 `hb=lobby` 映射到 lobby-normal、同 guestId 各房间 uid 相同）；挖格得分；`/bots {count:1}` 每次只挖一格，演员轮换（野人机 RapidBuilder/GoldenMiner → 固定人机 老矿工/挖矿佬）；本房间榜 5 人含 0 分野人机；claim 返回 `{ok, points: 56, banked: 56}`、无 voucher、再结算不重复记；大厅总榜/今日榜只有已结算的真人；挖空卡 1（22 挖后正分值归零、只剩 1 颗 TNT）→ `destroyed: true`，再挖被拒“这张卡已经作废”；全部挖完的卡显示 finished（见上）。苦力怕/末影之眼/特殊区块的触发逻辑由 rules 测试覆盖（“特殊区块和监守者”等组），live 只验证了珍珠长新卡（废弃矿井）和各房间的 `eyeEvery`/`creeper` 参数确实按难度分档下发。
 
 ## 0. 一句话总结
